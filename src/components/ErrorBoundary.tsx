@@ -24,7 +24,7 @@ export class ErrorBoundary extends Component<ErrorBoundaryProps, ErrorBoundarySt
   }
 
   componentDidCatch(error: Error, info: ErrorInfo): void {
-    console.error('TaskGraph ErrorBoundary caught error:', error, info);
+    console.error('Taskigrafo ErrorBoundary caught error:', error, info);
   }
 
   private handleReload = () => {
@@ -40,7 +40,7 @@ export class ErrorBoundary extends Component<ErrorBoundaryProps, ErrorBoundarySt
       const url = URL.createObjectURL(blob);
       const a = document.createElement('a');
       a.href = url;
-      a.download = `taskgraph-emergency-backup-${new Date().toISOString().slice(0, 10)}.json`;
+      a.download = `taskigrafo-emergency-backup-${new Date().toISOString().slice(0, 10)}.json`;
       a.click();
       window.setTimeout(() => URL.revokeObjectURL(url), 1000);
     } catch (err) {
@@ -67,7 +67,7 @@ export class ErrorBoundary extends Component<ErrorBoundaryProps, ErrorBoundarySt
         <div className="w-full max-w-md rounded-2xl border border-slate-200 bg-white p-6 shadow-xl dark:border-slate-800 dark:bg-slate-900">
           <h1 className="text-lg font-semibold">Something went wrong</h1>
           <p className="mt-2 text-sm text-slate-600 dark:text-slate-400">
-            TaskGraph ran into an unexpected error while rendering. Your local data is still in
+            Taskigrafo ran into an unexpected error while rendering. Your local data is still in
             this browser.
           </p>
           <pre className="mt-3 max-h-28 overflow-auto rounded-lg bg-slate-100 p-2.5 text-xs text-rose-700 dark:bg-slate-950 dark:text-rose-400">

@@ -24,7 +24,7 @@ export function createSampleTasks(): Task[] {
     {
       id: rootLaunchId,
       parentId: null,
-      title: 'Launch TaskGraph v1',
+      title: 'Launch Taskigrafo v1',
       notes: 'Portfolio-ready offline-first hierarchical todo app.',
       completed: false,
       priority: 'high',

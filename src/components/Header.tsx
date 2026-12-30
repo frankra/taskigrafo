@@ -47,7 +47,7 @@ export function Header({
         <div className="grid grid-cols-[1fr_auto_1fr] items-center gap-2">
           {/* Left: Just the app icon */}
           <div className="flex items-center">
-            <img src="./icon.svg" alt="TaskGraph" className="h-7 w-7 rounded-lg shadow-xs" />
+            <img src="./icon.svg" alt="Taskigrafo" className="h-7 w-7 rounded-lg shadow-xs" />
           </div>
 
           {/* Center: Graph / List toggle */}
@@ -139,10 +139,10 @@ export function Header({
       <div className="hidden grid-cols-[1fr_auto_1fr] items-center gap-3 sm:grid">
         {/* Left: Brand + quick count */}
         <div className="flex min-w-0 items-center gap-2.5">
-          <img src="./icon.svg" alt="TaskGraph" className="h-8 w-8 shrink-0 rounded-lg shadow-sm" />
+          <img src="./icon.svg" alt="Taskigrafo" className="h-8 w-8 shrink-0 rounded-lg shadow-sm" />
           <div className="min-w-0 leading-tight">
             <h1 className="truncate text-base font-bold tracking-tight text-slate-900 dark:text-slate-100">
-              TaskGraph
+              Taskigrafo
             </h1>
             <p className="truncate text-[11px] text-slate-500 dark:text-slate-400">
               {totalTasks} {totalTasks === 1 ? 'task' : 'tasks'}

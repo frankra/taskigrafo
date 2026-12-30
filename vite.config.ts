@@ -19,7 +19,7 @@ const PROD_CSP =
  * so Vite dev HMR / React Refresh continues to work during local development.
  */
 const prodCspPlugin: Plugin = {
-  name: 'taskgraph-prod-csp',
+  name: 'taskigrafo-prod-csp',
   apply: 'build',
   transformIndexHtml(html) {
     const cspTag = `<meta http-equiv="Content-Security-Policy" content="${PROD_CSP}" />`;
@@ -44,8 +44,8 @@ export default defineConfig({
         type: 'module',
       },
       manifest: {
-        name: 'TaskGraph — Hierarchical Todo',
-        short_name: 'TaskGraph',
+        name: 'Taskigrafo — Hierarchical Todo',
+        short_name: 'Taskigrafo',
         description:
           'Fast, tactile, offline-first hierarchical todo app with interactive graph and priority-sorted list views.',
         theme_color: '#0f172a',

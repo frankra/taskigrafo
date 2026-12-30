@@ -96,8 +96,8 @@ export function App() {
     return (
       <div className="flex h-full items-center justify-center bg-slate-50 dark:bg-slate-950">
         <div className="flex items-center gap-2.5 text-sm font-medium text-slate-500 dark:text-slate-400">
-          <img src="./icon.svg" alt="TaskGraph" className="h-7 w-7 animate-pulse rounded-lg" />
-          Loading TaskGraph…
+          <img src="./icon.svg" alt="Taskigrafo" className="h-7 w-7 animate-pulse rounded-lg" />
+          Loading Taskigrafo…
         </div>
       </div>
     );

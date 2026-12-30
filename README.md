@@ -1,4 +1,4 @@
-# TaskGraph — Hierarchical Todo PWA
+# Taskigrafo — Hierarchical Todo PWA
 
 A fast, tactile, offline-first hierarchical todo Progressive Web App (PWA) built with React, TypeScript, and IndexedDB. Organize tasks as an infinitely nestable interactive **Graph View** alongside a priority-sorted, drag-and-drop **List View**, with optional user-owned **Google Drive** sync.
 
@@ -14,7 +14,7 @@ A fast, tactile, offline-first hierarchical todo Progressive Web App (PWA) built
 - **Deterministic Priority Sorting:** Both views sort siblings consistently by priority (`High > Medium > Low > None`), due date, and creation time.
 - **Offline-First & Installable PWA:** Persists locally in `IndexedDB` (`idb`) with Workbox Service Worker caching and local JSON backup export/import.
 - **Optional Google Drive Sync:** User-owned cloud persistence via `db.json` inside the hidden Google Drive `appDataFolder` (`drive.appdata` scope), featuring LWW conflict merging, orphan guards, cycle breaking, and scrubbed soft-delete tombstones.
-- **Privacy by Design:** Zero operator backend, zero analytics/cookies in v1, lazy-loaded Google Identity Services (zero third-party requests in local-only mode), strict production CSP, and in-memory-only OAuth tokens.
+- **Privacy by Design:** Zero operator backend, zero analytics/cookies in v1, lazy-loaded Google Identity Services (zero third-party requests in local-only mode), strict production CSP, and short-lived (~1h) `drive.appdata` tokens cleared on expiry or Disconnect.
 
 ---
 
