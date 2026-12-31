@@ -667,6 +667,15 @@ export function SettingsModal({
                         className="font-medium text-indigo-600 underline hover:text-indigo-700 dark:text-indigo-400 dark:hover:text-indigo-300"
                       >
                         Privacy Policy
+                      </a>{' '}
+                      and{' '}
+                      <a
+                        href="./terms.html"
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="font-medium text-indigo-600 underline hover:text-indigo-700 dark:text-indigo-400 dark:hover:text-indigo-300"
+                      >
+                        Terms of Service
                       </a>
                       .
                     </p>
@@ -754,6 +763,15 @@ export function SettingsModal({
                     className="font-medium text-indigo-600 underline hover:text-indigo-700 dark:text-indigo-400 dark:hover:text-indigo-300"
                   >
                     Privacy Policy
+                  </a>{' '}
+                  and{' '}
+                  <a
+                    href="./terms.html"
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="font-medium text-indigo-600 underline hover:text-indigo-700 dark:text-indigo-400 dark:hover:text-indigo-300"
+                  >
+                    Terms of Service
                   </a>{' '}
                   for full details on local storage and Google Drive permissions.
                 </div>
