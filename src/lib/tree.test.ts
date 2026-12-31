@@ -12,6 +12,7 @@ import {
   mergeTaskSets,
   partitionTasksByArchive,
   pruneOldTombstones,
+  reconcileInFlightSync,
   wouldCreateCycle,
 } from './tree';
 
@@ -262,5 +263,87 @@ describe('archiving (implicit subtree archiving, parent picker, merge normalizat
     const x = res.merged.find((t) => t.id === 'x')!;
     expect(x.parentId).toBe('p');
     expect(x.archivedAt).toBeNull();
+  });
+});
+
+describe('reconcileInFlightSync (concurrent edits during Google Drive sync)', () => {
+  it('preserves a brand-new task created while sync was in flight alongside remote additions', () => {
+    const base = makeTask({ id: 'base', title: 'Initial', updatedAt: 1000 });
+    const createdMidSync = makeTask({ id: 'local-new', title: 'Added during sync', updatedAt: 5000 });
+    const remoteAdded = makeTask({ id: 'remote-new', title: 'From phone', updatedAt: 3000 });
+
+    // Sync ran against [base] and returned [base, remoteAdded]; meanwhile user created [createdMidSync]
+    const res = reconcileInFlightSync([base, createdMidSync], [base, remoteAdded], 6000);
+    const ids = res.merged.map((t) => t.id).sort();
+    expect(ids).toEqual(['base', 'local-new', 'remote-new']);
+  });
+
+  it('preserves a local edit made while sync was in flight over the stale synced snapshot', () => {
+    const staleSynced = makeTask({ id: 't1', title: 'Old title', updatedAt: 1000 });
+    const editedMidSync = makeTask({ id: 't1', title: 'Edited mid-sync', updatedAt: 5000 });
+
+    const res = reconcileInFlightSync([editedMidSync], [staleSynced], 6000);
+    expect(res.merged).toHaveLength(1);
+    expect(res.merged[0].title).toBe('Edited mid-sync');
+    expect(res.merged[0].updatedAt).toBe(5000);
+  });
+
+  it('preserves a local soft-delete made while sync was in flight', () => {
+    const staleSynced = makeTask({ id: 't1', title: 'Still alive in stale sync', updatedAt: 1000 });
+    const deletedMidSync = makeTask({
+      id: 't1',
+      title: '',
+      deletedAt: 5000,
+      updatedAt: 5000,
+    });
+
+    const res = reconcileInFlightSync([deletedMidSync], [staleSynced], 6000);
+    expect(res.merged).toHaveLength(1);
+    expect(res.merged[0].deletedAt).toBe(5000);
+  });
+
+  it('promotes a subtask created mid-sync if its parent was deleted remotely during the same sync', () => {
+    const parentLocalBeforeSync = makeTask({ id: 'p', title: 'Parent', updatedAt: 1000 });
+    const childCreatedMidSync = makeTask({
+      id: 'c',
+      parentId: 'p',
+      title: 'Child added mid-sync',
+      updatedAt: 5000,
+    });
+    const parentDeletedRemotely = makeTask({
+      id: 'p',
+      title: '',
+      deletedAt: 3000,
+      updatedAt: 3000,
+    });
+
+    const res = reconcileInFlightSync(
+      [parentLocalBeforeSync, childCreatedMidSync],
+      [parentDeletedRemotely],
+      6000,
+    );
+    const byId = new Map(res.merged.map((t) => [t.id, t]));
+    expect(byId.get('p')?.deletedAt).toBe(3000);
+    expect(byId.get('c')?.deletedAt).toBeNull();
+    expect(byId.get('c')?.parentId).toBeNull();
+    expect(res.orphansPromoted).toBe(1);
+  });
+
+  it('breaks cycles introduced when a mid-sync local reparent conflicts with a remote reparent', () => {
+    // Mid-sync user moved A under B (t=5000); meanwhile remote moved B under A (t=3000)
+    const latestLocal = [
+      makeTask({ id: 'a', parentId: 'b', updatedAt: 5000 }),
+      makeTask({ id: 'b', parentId: null, updatedAt: 1000 }),
+    ];
+    const syncedRemote = [
+      makeTask({ id: 'a', parentId: null, updatedAt: 1000 }),
+      makeTask({ id: 'b', parentId: 'a', updatedAt: 3000 }),
+    ];
+
+    const res = reconcileInFlightSync(latestLocal, syncedRemote, 6000);
+    const byId = new Map(res.merged.map((t) => [t.id, t]));
+    expect(res.cyclesBroken).toBe(1);
+    expect(byId.get('a')?.parentId).toBeNull();
+    expect(byId.get('b')?.parentId).toBe('a');
   });
 });

@@ -533,6 +533,25 @@ export function pruneOldTombstones(
 }
 
 /**
+ * Reconcile a completed remote sync snapshot (`syncedTasks`) against the latest
+ * local task list (`latestLocalTasks`) so tasks created, edited, archived, or deleted
+ * while the sync network request was in flight are never overwritten.
+ */
+export function reconcileInFlightSync(
+  latestLocalTasks: Task[],
+  syncedTasks: Task[],
+  nowMs: number = Date.now(),
+): MergeResult {
+  const merged = mergeTaskSets(latestLocalTasks, syncedTasks);
+  return {
+    merged: pruneOldTombstones(merged.merged, undefined, nowMs),
+    cyclesBroken: merged.cyclesBroken,
+    orphansPromoted: merged.orphansPromoted,
+    conflictsResolved: merged.conflictsResolved,
+  };
+}
+
+/**
  * Compute structural stats for the active (non-archived) live task graph.
  */
 export function computeGraphMetrics(tasks: Task[]): {

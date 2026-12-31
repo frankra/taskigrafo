@@ -36,6 +36,7 @@ import {
   getSubtreeStats,
   partitionTasksByArchive,
   pruneOldTombstones,
+  reconcileInFlightSync,
   wouldCreateCycle,
 } from '../lib/tree';
 
@@ -108,17 +109,46 @@ function isNetworkError(err: unknown): boolean {
 
 export function useTaskStore() {
   const [tasks, setTasks] = useState<Task[]>([]);
+  const tasksRef = useRef<Task[]>([]);
   const [loaded, setLoaded] = useState(false);
   const [settings, setSettings] = useState<AppSettings>(DEFAULT_SETTINGS);
   const [syncMeta, setSyncMeta] = useState<SyncMeta>(DEFAULT_SYNC_META);
+  const syncMetaRef = useRef<SyncMeta>(DEFAULT_SYNC_META);
   const [isSyncing, setIsSyncing] = useState(false);
   const [accessToken, setAccessToken] = useState<{ token: string; expiresAt: number } | null>(null);
   const [nowMs, setNowMs] = useState(() => Date.now());
   const syncInFlightRef = useRef(false);
+  /** Bumped on destructive full-state replacements or Drive disconnect to abort stale sync commits */
+  const syncEpochRef = useRef(0);
+  /** Serializes all IndexedDB task writes so replaceAllTasks never races with concurrent putTask calls */
+  const taskWriteQueueRef = useRef<Promise<void>>(Promise.resolve());
   const [collapsedIds, setCollapsedIds] = useState<Set<string>>(() => new Set());
   const [searchQuery, setSearchQuery] = useState('');
   const [toasts, setToasts] = useState<ToastMessage[]>([]);
   const toastCounter = useRef(0);
+
+  const enqueueTaskWrite = useCallback((op: () => Promise<void>): Promise<void> => {
+    const next = taskWriteQueueRef.current.then(op, op);
+    taskWriteQueueRef.current = next.catch(() => {});
+    return next;
+  }, []);
+
+  const applyTasksUpdate = useCallback((updater: (prev: Task[]) => Task[]): Task[] => {
+    const next = updater(tasksRef.current);
+    tasksRef.current = next;
+    setTasks(next);
+    return next;
+  }, []);
+
+  const applySyncMetaUpdate = useCallback(
+    (updater: (prev: SyncMeta) => SyncMeta): Promise<SyncMeta> => {
+      const next = updater(syncMetaRef.current);
+      syncMetaRef.current = next;
+      setSyncMeta(next);
+      return saveSyncMeta(next).then(() => next);
+    },
+    [],
+  );
 
   const pushToast = useCallback(
     (
@@ -163,6 +193,7 @@ export function useTaskStore() {
           const nextSettings: AppSettings = { ...loadedSettings, seeded: true };
           await Promise.all([putTasks(sample), saveSettings(nextSettings)]);
           if (!active) return;
+          tasksRef.current = sample;
           setTasks(sample);
           setSettings(nextSettings);
         } else {
@@ -171,10 +202,12 @@ export function useTaskStore() {
             await replaceAllTasks(pruned);
           }
           if (!active) return;
+          tasksRef.current = pruned;
           setTasks(pruned);
           setSettings(loadedSettings);
         }
 
+        syncMetaRef.current = loadedMeta;
         setSyncMeta(loadedMeta);
         if (loadedSession) {
           setAccessToken(loadedSession);
@@ -202,12 +235,8 @@ export function useTaskStore() {
   const metrics = useMemo(() => computeGraphMetrics(tasks), [tasks]);
 
   const bumpLocalRevision = useCallback(async () => {
-    setSyncMeta((prev) => {
-      const next: SyncMeta = { ...prev, localRevision: prev.localRevision + 1 };
-      void saveSyncMeta(next);
-      return next;
-    });
-  }, []);
+    await applySyncMetaUpdate((prev) => ({ ...prev, localRevision: prev.localRevision + 1 }));
+  }, [applySyncMetaUpdate]);
 
   // Tick every 15s while a Drive token exists so the countdown badge stays accurate
   // and expired tokens are promptly scrubbed from IndexedDB
@@ -275,8 +304,8 @@ export function useTaskStore() {
         deletedAt: null,
       };
 
-      setTasks((prev) => [...prev, newTask]);
-      await putTask(newTask);
+      applyTasksUpdate((prev) => [...prev, newTask]);
+      await enqueueTaskWrite(() => putTask(newTask));
       await bumpLocalRevision();
 
       // Auto-expand parent so the newly created subtask is immediately visible
@@ -290,13 +319,14 @@ export function useTaskStore() {
       }
 
       // Compute depth for telemetry placeholder
+      const currentLiveMap = buildLiveTaskMap(tasksRef.current);
       let depth = 0;
       let cursor = newTask.parentId;
       const seen = new Set<string>();
       while (cursor && !seen.has(cursor)) {
         seen.add(cursor);
         depth += 1;
-        cursor = liveMap.get(cursor)?.parentId ?? null;
+        cursor = currentLiveMap.get(cursor)?.parentId ?? null;
       }
 
       trackEvent({
@@ -311,15 +341,19 @@ export function useTaskStore() {
 
       return newTask;
     },
-    [bumpLocalRevision, liveMap, settings.viewMode],
+    [applyTasksUpdate, bumpLocalRevision, enqueueTaskWrite, settings.viewMode],
   );
 
   const updateTask = useCallback(
     async (taskId: string, patch: Partial<Omit<Task, 'id' | 'createdAt'>>) => {
-      const existing = liveMap.get(taskId);
+      const currentLiveMap = buildLiveTaskMap(tasksRef.current);
+      const existing = currentLiveMap.get(taskId);
       if (!existing) return;
 
-      if (patch.parentId !== undefined && wouldCreateCycle(taskId, patch.parentId, liveMap)) {
+      if (
+        patch.parentId !== undefined &&
+        wouldCreateCycle(taskId, patch.parentId, currentLiveMap)
+      ) {
         pushToast('Cannot move a task inside its own subtask.', 'warning');
         return;
       }
@@ -346,11 +380,11 @@ export function useTaskStore() {
         updatedAt: Date.now(),
       };
 
-      setTasks((prev) => prev.map((t) => (t.id === taskId ? updated : t)));
-      await putTask(updated);
+      applyTasksUpdate((prev) => prev.map((t) => (t.id === taskId ? updated : t)));
+      await enqueueTaskWrite(() => putTask(updated));
       await bumpLocalRevision();
     },
-    [bumpLocalRevision, liveMap, pushToast],
+    [applyTasksUpdate, bumpLocalRevision, enqueueTaskWrite, pushToast],
   );
 
   const toggleTaskCompleted = useCallback(
@@ -478,7 +512,9 @@ export function useTaskStore() {
 
   const deleteTaskWithStrategy = useCallback(
     async (taskId: string, strategy: DeleteSubtreeStrategy['mode']) => {
-      const target = liveMap.get(taskId);
+      const currentLiveMap = buildLiveTaskMap(tasksRef.current);
+      const currentChildrenMap = buildChildrenMap(tasksRef.current);
+      const target = currentLiveMap.get(taskId);
       if (!target) return;
 
       const now = Date.now();
@@ -490,9 +526,9 @@ export function useTaskStore() {
       updatedRecords.push(toScrubbedTombstone(target, now));
 
       if (strategy === 'cascade') {
-        const descendants = getDescendantIds(taskId, childrenMap);
+        const descendants = getDescendantIds(taskId, currentChildrenMap);
         for (const descId of descendants) {
-          const d = liveMap.get(descId);
+          const d = currentLiveMap.get(descId);
           if (d) {
             previousRecords.push({ ...d });
             updatedRecords.push(toScrubbedTombstone(d, now));
@@ -500,7 +536,7 @@ export function useTaskStore() {
         }
       } else {
         // Promote direct children to the deleted task's parent
-        const directChildren = childrenMap.get(taskId) ?? [];
+        const directChildren = currentChildrenMap.get(taskId) ?? [];
         for (const child of directChildren) {
           previousRecords.push({ ...child });
           updatedRecords.push({
@@ -512,8 +548,8 @@ export function useTaskStore() {
       }
 
       const byId = new Map(updatedRecords.map((r) => [r.id, r]));
-      setTasks((prev) => prev.map((t) => byId.get(t.id) ?? t));
-      await putTasks(updatedRecords);
+      applyTasksUpdate((prev) => prev.map((t) => byId.get(t.id) ?? t));
+      await enqueueTaskWrite(() => putTasks(updatedRecords));
       await bumpLocalRevision();
 
       let toastId: number | null = null;
@@ -529,8 +565,16 @@ export function useTaskStore() {
             updatedAt: restoreTime,
           }));
           const restoredById = new Map(restored.map((r) => [r.id, r]));
-          setTasks((prev) => prev.map((t) => restoredById.get(t.id) ?? t));
-          void putTasks(restored).then(() => bumpLocalRevision());
+          applyTasksUpdate((prev) => {
+            const existingIds = new Set(prev.map((t) => t.id));
+            const updated = prev.map((t) => restoredById.get(t.id) ?? t);
+            // If any restored record was somehow pruned in the meantime, re-insert it
+            for (const rec of restored) {
+              if (!existingIds.has(rec.id)) updated.push(rec);
+            }
+            return updated;
+          });
+          void enqueueTaskWrite(() => putTasks(restored)).then(() => bumpLocalRevision());
           pushToast(
             restored.length > 1 ? `Restored ${restored.length} tasks.` : 'Task restored.',
             'success',
@@ -548,7 +592,7 @@ export function useTaskStore() {
           { action: undoAction, durationMs: 8000 },
         );
       } else {
-        const promotedCount = (childrenMap.get(taskId) ?? []).length;
+        const promotedCount = (currentChildrenMap.get(taskId) ?? []).length;
         toastId = pushToast(
           promotedCount > 0
             ? `Task deleted. Promoted ${promotedCount} subtask${promotedCount === 1 ? '' : 's'}.`
@@ -558,7 +602,7 @@ export function useTaskStore() {
         );
       }
     },
-    [bumpLocalRevision, childrenMap, dismissToast, liveMap, pushToast],
+    [applyTasksUpdate, bumpLocalRevision, dismissToast, enqueueTaskWrite, pushToast],
   );
 
   // Collapse / Expand
@@ -716,20 +760,18 @@ export function useTaskStore() {
       if (syncInFlightRef.current) return;
       if (typeof navigator !== 'undefined' && !navigator.onLine) {
         const netMsg = 'No internet connection. Changes are saved locally.';
-        const nextMeta: SyncMeta = {
-          ...syncMeta,
+        void applySyncMetaUpdate((prev) => ({
+          ...prev,
           lastError: netMsg,
           lastErrorKind: 'network',
-        };
-        setSyncMeta(nextMeta);
-        void saveSyncMeta(nextMeta);
+        }));
         if (!silent) pushToast(netMsg, 'warning');
         return;
       }
 
       syncInFlightRef.current = true;
       setIsSyncing(true);
-      setSyncMeta((prev) =>
+      void applySyncMetaUpdate((prev) =>
         prev.lastError || prev.lastErrorKind
           ? { ...prev, lastError: null, lastErrorKind: null }
           : prev,
@@ -743,48 +785,82 @@ export function useTaskStore() {
           if (!allowAuthPrompt) {
             return;
           }
-          const res = await requestGoogleAccessToken('', syncMeta.connectedEmail);
-          profilePatch = await verifyAndBindDriveAccount(res.accessToken, syncMeta);
+          const metaBeforeAuth = syncMetaRef.current;
+          const res = await requestGoogleAccessToken('', metaBeforeAuth.connectedEmail);
+          profilePatch = await verifyAndBindDriveAccount(res.accessToken, metaBeforeAuth);
           token = res.accessToken;
           const nextSession = { token: res.accessToken, expiresAt: res.expiresAt };
           setAccessToken(nextSession);
           void saveDriveSession(nextSession);
           setNowMs(Date.now());
-        } else if (!syncMeta.connectedEmail && !profilePatch.connectedEmail) {
+        } else if (!syncMetaRef.current.connectedEmail && !profilePatch.connectedEmail) {
           // Backfill account profile for sessions connected before this update
-          profilePatch = await verifyAndBindDriveAccount(token, syncMeta);
+          profilePatch = await verifyAndBindDriveAccount(token, syncMetaRef.current);
         }
 
-        const revisionAtStart = syncMeta.localRevision;
-        const outcome = await syncWithGoogleDrive(token, tasks, syncMeta, {
-          skipUploadIfUnchanged: opts?.skipUploadIfUnchanged,
+        // Capture latest local state & revision right before the network roundtrip
+        const epochAtStart = syncEpochRef.current;
+        const metaAtStart = syncMetaRef.current;
+        const revisionAtStart = metaAtStart.localRevision;
+        const localTasksAtStart = tasksRef.current;
+        const hasPendingLocalAtStart = metaAtStart.localRevision > metaAtStart.lastSyncedRevision;
+
+        const outcome = await syncWithGoogleDrive(token, localTasksAtStart, metaAtStart, {
+          skipUploadIfUnchanged: Boolean(opts?.skipUploadIfUnchanged && !hasPendingLocalAtStart),
         });
 
-        if (outcome.direction !== 'unchanged') {
-          await replaceAllTasks(outcome.tasks);
-          setTasks(outcome.tasks);
+        // Abort committing if the user disconnected, wiped, or imported a backup mid-sync
+        if (syncEpochRef.current !== epochAtStart) {
+          return;
         }
 
-        const nextMeta: SyncMeta = {
-          ...syncMeta,
+        let extraCyclesBroken = 0;
+        let extraOrphansPromoted = 0;
+        let extraConflictsResolved = 0;
+
+        if (outcome.direction !== 'unchanged') {
+          await enqueueTaskWrite(async () => {
+            if (syncEpochRef.current !== epochAtStart) return;
+            // Re-merge against the latest local tasks so any task created, edited, archived,
+            // or deleted while the sync was in flight is preserved rather than overwritten.
+            const reconciled = reconcileInFlightSync(tasksRef.current, outcome.tasks);
+            extraCyclesBroken = reconciled.cyclesBroken;
+            extraOrphansPromoted = reconciled.orphansPromoted;
+            extraConflictsResolved = reconciled.conflictsResolved;
+            tasksRef.current = reconciled.merged;
+            setTasks(reconciled.merged);
+            await replaceAllTasks(reconciled.merged);
+          });
+        }
+
+        if (syncEpochRef.current !== epochAtStart) {
+          return;
+        }
+
+        // Functional update preserves any localRevision increments made during the in-flight sync,
+        // ensuring hasUnsyncedChanges stays true so auto-sync pushes those edits right away.
+        await applySyncMetaUpdate((prev) => ({
+          ...prev,
           ...profilePatch,
           ...outcome.metaPatch,
           lastError: null,
           lastErrorKind: null,
-          lastSyncedRevision: revisionAtStart,
-        };
-        await saveSyncMeta(nextMeta);
-        setSyncMeta(nextMeta);
+          lastSyncedRevision: Math.max(prev.lastSyncedRevision, revisionAtStart),
+        }));
+
+        const totalCyclesBroken = outcome.cyclesBroken + extraCyclesBroken;
+        const totalOrphansPromoted = outcome.orphansPromoted + extraOrphansPromoted;
+        const totalConflictsResolved = outcome.conflictsResolved + extraConflictsResolved;
 
         const notices: string[] = [];
-        if (outcome.cyclesBroken > 0) {
+        if (totalCyclesBroken > 0) {
           notices.push(
-            `Broke ${outcome.cyclesBroken} cycle${outcome.cyclesBroken === 1 ? '' : 's'}`,
+            `Broke ${totalCyclesBroken} cycle${totalCyclesBroken === 1 ? '' : 's'}`,
           );
         }
-        if (outcome.orphansPromoted > 0) {
+        if (totalOrphansPromoted > 0) {
           notices.push(
-            `Promoted ${outcome.orphansPromoted} orphaned task${outcome.orphansPromoted === 1 ? '' : 's'}`,
+            `Promoted ${totalOrphansPromoted} orphaned task${totalOrphansPromoted === 1 ? '' : 's'}`,
           );
         }
 
@@ -803,8 +879,8 @@ export function useTaskStore() {
           name: 'drive_sync_completed',
           props: {
             direction: outcome.direction,
-            conflict_resolved: outcome.conflictsResolved > 0,
-            cycles_broken: outcome.cyclesBroken,
+            conflict_resolved: totalConflictsResolved > 0,
+            cycles_broken: totalCyclesBroken,
           },
         });
       } catch (err) {
@@ -814,13 +890,11 @@ export function useTaskStore() {
           : err instanceof Error
             ? err.message
             : 'Google Drive sync failed.';
-        const nextMeta: SyncMeta = {
-          ...syncMeta,
+        await applySyncMetaUpdate((prev) => ({
+          ...prev,
           lastError: message,
           lastErrorKind: networkErr ? 'network' : 'other',
-        };
-        setSyncMeta(nextMeta);
-        await saveSyncMeta(nextMeta);
+        }));
         // Always surface non-network errors via toast so the user notices backup failures
         if (!networkErr || !silent) {
           pushToast(message, networkErr ? 'warning' : 'error');
@@ -830,7 +904,7 @@ export function useTaskStore() {
         setIsSyncing(false);
       }
     },
-    [accessToken, pushToast, syncMeta, tasks, verifyAndBindDriveAccount],
+    [accessToken, applySyncMetaUpdate, enqueueTaskWrite, pushToast, verifyAndBindDriveAccount],
   );
 
   const runDriveSync = useCallback(async () => {
@@ -890,20 +964,28 @@ export function useTaskStore() {
   }, [performDriveSync, pushToast, syncMeta, verifyAndBindDriveAccount]);
 
   const signOutDrive = useCallback(async () => {
+    syncEpochRef.current += 1;
     if (accessToken) {
       revokeGoogleAccessToken(accessToken.token);
       setAccessToken(null);
     }
     await saveDriveSession(null);
-    const nextMeta: SyncMeta = { ...DEFAULT_SYNC_META };
-    setSyncMeta(nextMeta);
-    await saveSyncMeta(nextMeta);
+    await applySyncMetaUpdate(() => ({ ...DEFAULT_SYNC_META }));
     pushToast('Disconnected Google Drive. Local tasks remain intact.', 'info');
-  }, [accessToken, pushToast]);
+  }, [accessToken, applySyncMetaUpdate, pushToast]);
 
   // Auto-sync 1: Debounced push (~4s) after local edits while session is active
+  // Waits until any in-flight sync finishes so edits made during sync are pushed right after.
   useEffect(() => {
-    if (!loaded || !settings.autoSyncEnabled || !isDriveConnected || !hasUnsyncedChanges) return;
+    if (
+      !loaded ||
+      !settings.autoSyncEnabled ||
+      !isDriveConnected ||
+      !hasUnsyncedChanges ||
+      isSyncing
+    ) {
+      return;
+    }
     const timer = window.setTimeout(() => {
       void performDriveSync({
         silent: true,
@@ -912,7 +994,15 @@ export function useTaskStore() {
       });
     }, 4_000);
     return () => window.clearTimeout(timer);
-  }, [loaded, settings.autoSyncEnabled, isDriveConnected, hasUnsyncedChanges, performDriveSync]);
+  }, [
+    loaded,
+    settings.autoSyncEnabled,
+    isDriveConnected,
+    hasUnsyncedChanges,
+    isSyncing,
+    syncMeta.localRevision,
+    performDriveSync,
+  ]);
 
   // Auto-sync 2: Configurable periodic poll (default 10s) while tab is visible + focus/online/offline hooks
   useEffect(() => {
@@ -920,10 +1010,12 @@ export function useTaskStore() {
 
     const triggerBackgroundSync = () => {
       if (document.visibilityState !== 'visible') return;
+      const meta = syncMetaRef.current;
+      const pendingLocal = meta.localRevision > meta.lastSyncedRevision;
       void performDriveSync({
         silent: true,
         allowAuthPrompt: false,
-        skipUploadIfUnchanged: !hasUnsyncedChanges,
+        skipUploadIfUnchanged: !pendingLocal,
       });
     };
 
@@ -934,15 +1026,11 @@ export function useTaskStore() {
     };
     const onOnline = () => triggerBackgroundSync();
     const onOffline = () => {
-      setSyncMeta((prev) => {
-        const next: SyncMeta = {
-          ...prev,
-          lastError: 'No internet connection. Changes are saved locally.',
-          lastErrorKind: 'network',
-        };
-        void saveSyncMeta(next);
-        return next;
-      });
+      void applySyncMetaUpdate((prev) => ({
+        ...prev,
+        lastError: 'No internet connection. Changes are saved locally.',
+        lastErrorKind: 'network',
+      }));
     };
 
     document.addEventListener('visibilitychange', onVisibility);
@@ -959,7 +1047,7 @@ export function useTaskStore() {
     settings.autoSyncEnabled,
     settings.syncIntervalSeconds,
     isDriveConnected,
-    hasUnsyncedChanges,
+    applySyncMetaUpdate,
     performDriveSync,
   ]);
 
@@ -984,12 +1072,11 @@ export function useTaskStore() {
       }
       await deleteRemoteDbFile(token, syncMeta.driveFileId);
       // Disconnect & revoke token so auto-sync does not immediately re-create db.json
+      syncEpochRef.current += 1;
       revokeGoogleAccessToken(token);
       setAccessToken(null);
       await saveDriveSession(null);
-      const nextMeta: SyncMeta = { ...DEFAULT_SYNC_META };
-      setSyncMeta(nextMeta);
-      await saveSyncMeta(nextMeta);
+      await applySyncMetaUpdate(() => ({ ...DEFAULT_SYNC_META }));
       pushToast('Deleted Google Drive backup and disconnected Drive.', 'success');
     } catch (err) {
       pushToast(err instanceof Error ? err.message : 'Failed to delete Drive backup.', 'error');
@@ -997,23 +1084,24 @@ export function useTaskStore() {
       syncInFlightRef.current = false;
       setIsSyncing(false);
     }
-  }, [accessToken, pushToast, syncMeta, verifyAndBindDriveAccount]);
+  }, [accessToken, applySyncMetaUpdate, pushToast, syncMeta, verifyAndBindDriveAccount]);
 
   // Local JSON Backup & Restore
   const exportSnapshotJson = useCallback((): string => {
     const snapshot: DbSnapshot = {
       version: 1,
       exportedAt: Date.now(),
-      tasks: tasks.filter((t) => t.deletedAt === null),
+      tasks: tasksRef.current.filter((t) => t.deletedAt === null),
     };
     return JSON.stringify(snapshot, null, 2);
-  }, [tasks]);
+  }, []);
 
   const importSnapshotJson = useCallback(
     async (rawJson: string) => {
       const { snapshot, cyclesBroken, orphansPromoted } = parseAndValidateSnapshotJson(rawJson);
-      await replaceAllTasks(snapshot.tasks);
-      setTasks(snapshot.tasks);
+      syncEpochRef.current += 1;
+      applyTasksUpdate(() => snapshot.tasks);
+      await enqueueTaskWrite(() => replaceAllTasks(snapshot.tasks));
       await bumpLocalRevision();
 
       const liveCount = snapshot.tasks.filter((t) => !t.deletedAt).length;
@@ -1031,47 +1119,49 @@ export function useTaskStore() {
         notices.length > 0 ? 'warning' : 'success',
       );
     },
-    [bumpLocalRevision, pushToast],
+    [applyTasksUpdate, bumpLocalRevision, enqueueTaskWrite, pushToast],
   );
 
   const loadSampleData = useCallback(async () => {
     const sample = createSampleTasks();
-    if (syncMeta.driveFileId) {
+    syncEpochRef.current += 1;
+    let nextTasks: Task[];
+    if (syncMetaRef.current.driveFileId) {
       const now = Date.now();
-      const tombstones = tasks.map((t) =>
+      const tombstones = tasksRef.current.map((t) =>
         t.deletedAt === null ? toScrubbedTombstone(t, now) : t,
       );
-      const combined = [...tombstones, ...sample];
-      await replaceAllTasks(combined);
-      setTasks(combined);
+      nextTasks = [...tombstones, ...sample];
     } else {
-      await replaceAllTasks(sample);
-      setTasks(sample);
+      nextTasks = sample;
     }
+    applyTasksUpdate(() => nextTasks);
+    await enqueueTaskWrite(() => replaceAllTasks(nextTasks));
     setCollapsedIds(new Set());
     await bumpLocalRevision();
     pushToast('Loaded sample task tree.', 'info');
-  }, [bumpLocalRevision, pushToast, syncMeta.driveFileId, tasks]);
+  }, [applyTasksUpdate, bumpLocalRevision, enqueueTaskWrite, pushToast]);
 
   const wipeAllTasks = useCallback(async () => {
-    if (syncMeta.driveFileId) {
+    syncEpochRef.current += 1;
+    if (syncMetaRef.current.driveFileId) {
       const now = Date.now();
-      const tombstones = tasks.map((t) =>
+      const tombstones = tasksRef.current.map((t) =>
         t.deletedAt === null ? toScrubbedTombstone(t, now) : t,
       );
-      await replaceAllTasks(tombstones);
-      setTasks(tombstones);
+      applyTasksUpdate(() => tombstones);
+      await enqueueTaskWrite(() => replaceAllTasks(tombstones));
       setCollapsedIds(new Set());
       await bumpLocalRevision();
       pushToast('Cleared all tasks (sync to propagate deletion to Google Drive).', 'info');
     } else {
-      await clearAllTasks();
-      setTasks([]);
+      applyTasksUpdate(() => []);
+      await enqueueTaskWrite(() => clearAllTasks());
       setCollapsedIds(new Set());
       await bumpLocalRevision();
       pushToast('Cleared all local tasks.', 'info');
     }
-  }, [bumpLocalRevision, pushToast, syncMeta.driveFileId, tasks]);
+  }, [applyTasksUpdate, bumpLocalRevision, enqueueTaskWrite, pushToast]);
 
   return {
     loaded,
