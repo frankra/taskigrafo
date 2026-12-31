@@ -868,7 +868,8 @@ export function SettingsModal({
                     </div>
                     <p>
                       Tasks are stored locally (unencrypted) in this browser&rsquo;s IndexedDB and
-                      are never sent to the app operator. No analytics or tracking cookies are used.
+                      are never sent to the app operator. No tracking cookies or personal analytics
+                      are used (only anonymous, cookieless pageview counts via GoatCounter).
                     </p>
                     <p>
                       On shared computers, use <strong>Danger Zone &rarr; Clear all tasks</strong>{' '}
