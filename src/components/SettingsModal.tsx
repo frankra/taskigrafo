@@ -105,6 +105,10 @@ export function SettingsModal({
   const [importError, setImportError] = useState<string | null>(null);
   const [confirmWipe, setConfirmWipe] = useState(false);
   const [confirmDeleteBackup, setConfirmDeleteBackup] = useState(false);
+  const [updateStatus, setUpdateStatus] = useState<{
+    kind: 'idle' | 'checking' | 'up-to-date' | 'updating' | 'error';
+    message?: string;
+  }>({ kind: 'idle' });
   const swipeStartRef = useRef<{ x: number; y: number } | null>(null);
 
   useEffect(() => {
@@ -116,6 +120,7 @@ export function SettingsModal({
       setImportError(null);
       setConfirmWipe(false);
       setConfirmDeleteBackup(false);
+      setUpdateStatus({ kind: 'idle' });
       return;
     }
     const onKeyDown = (e: KeyboardEvent) => {
@@ -126,6 +131,76 @@ export function SettingsModal({
   }, [isOpen, onClose]);
 
   if (!isOpen) return null;
+
+  const handleCheckForUpdates = async () => {
+    if (updateStatus.kind === 'checking' || updateStatus.kind === 'updating') return;
+
+    if (typeof navigator === 'undefined' || !('serviceWorker' in navigator)) {
+      setUpdateStatus({
+        kind: 'error',
+        message: 'Service Worker updates are not supported in this browser.',
+      });
+      return;
+    }
+
+    if (!navigator.onLine) {
+      setUpdateStatus({ kind: 'error', message: 'Offline — connect to the internet to check.' });
+      return;
+    }
+
+    setUpdateStatus({ kind: 'checking', message: 'Checking for updates…' });
+
+    let controllerChanged = false;
+    const onControllerChange = () => {
+      controllerChanged = true;
+      setUpdateStatus({ kind: 'updating', message: 'Update installed — reloading…' });
+      window.location.reload();
+    };
+
+    navigator.serviceWorker.addEventListener('controllerchange', onControllerChange, { once: true });
+
+    try {
+      const registration = await navigator.serviceWorker.getRegistration();
+      if (!registration) {
+        navigator.serviceWorker.removeEventListener('controllerchange', onControllerChange);
+        setUpdateStatus({
+          kind: 'up-to-date',
+          message: 'No offline service worker active yet (try reloading).',
+        });
+        return;
+      }
+
+      await registration.update();
+
+      if (controllerChanged) return;
+
+      const pending = registration.installing ?? registration.waiting;
+      if (pending) {
+        setUpdateStatus({ kind: 'updating', message: 'Update found — installing…' });
+        const onStateChange = () => {
+          if (pending.state === 'activated' || pending.state === 'installed') {
+            setUpdateStatus({ kind: 'updating', message: 'Update ready — reloading…' });
+            window.location.reload();
+          }
+        };
+        pending.addEventListener('statechange', onStateChange);
+        // Fallback if already installed/waiting
+        if (pending.state === 'installed' || pending.state === 'activated') {
+          window.location.reload();
+        }
+        return;
+      }
+
+      navigator.serviceWorker.removeEventListener('controllerchange', onControllerChange);
+      setUpdateStatus({ kind: 'up-to-date', message: 'You are on the latest version.' });
+    } catch {
+      navigator.serviceWorker.removeEventListener('controllerchange', onControllerChange);
+      setUpdateStatus({
+        kind: 'error',
+        message: 'Could not check for updates. Check your connection and try again.',
+      });
+    }
+  };
 
   const handleDownloadBackup = () => {
     const json = onExportJson();
@@ -303,6 +378,55 @@ export function SettingsModal({
                     Customize appearance, layout controls, and view your local task stats.
                   </p>
                 </div>
+
+                {/* App Version & Update Check */}
+                <section className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-slate-200 p-4 dark:border-slate-800">
+                  <div>
+                    <div className="flex items-center gap-2">
+                      <span className="text-xs font-semibold text-slate-900 dark:text-slate-100">
+                        App Version
+                      </span>
+                      <span
+                        title={`Build commit: ${__APP_COMMIT__}`}
+                        className="rounded-md border border-slate-200 bg-slate-100 px-1.5 py-0.5 font-mono text-[10px] font-medium text-slate-600 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-300"
+                      >
+                        {__APP_COMMIT__}
+                      </span>
+                    </div>
+                    <div
+                      className={`mt-0.5 text-[11px] ${
+                        updateStatus.kind === 'error'
+                          ? 'text-rose-600 dark:text-rose-400'
+                          : updateStatus.kind === 'up-to-date'
+                            ? 'text-emerald-600 dark:text-emerald-400'
+                            : updateStatus.kind === 'updating'
+                              ? 'text-indigo-600 dark:text-indigo-400'
+                              : 'text-slate-500 dark:text-slate-400'
+                      }`}
+                    >
+                      {updateStatus.message ?? 'Installed build commit baked in at build time.'}
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    disabled={updateStatus.kind === 'checking' || updateStatus.kind === 'updating'}
+                    onClick={() => void handleCheckForUpdates()}
+                    className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 transition-colors hover:bg-slate-50 disabled:opacity-50 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200 dark:hover:bg-slate-700 cursor-pointer"
+                  >
+                    <RefreshCw
+                      className={`h-3.5 w-3.5 ${
+                        updateStatus.kind === 'checking' || updateStatus.kind === 'updating'
+                          ? 'animate-spin'
+                          : ''
+                      }`}
+                    />
+                    {updateStatus.kind === 'checking'
+                      ? 'Checking…'
+                      : updateStatus.kind === 'updating'
+                        ? 'Updating…'
+                        : 'Check for updates'}
+                  </button>
+                </section>
 
                 {/* Local Graph Overview */}
                 <section>

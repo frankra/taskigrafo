@@ -1,7 +1,23 @@
+import { execSync } from 'node:child_process';
 import { defineConfig, type Plugin } from 'vite';
 import react from '@vitejs/plugin-react';
 import tailwindcss from '@tailwindcss/vite';
 import { VitePWA } from 'vite-plugin-pwa';
+
+function resolveBuildCommit(): string {
+  const envSha = process.env.GITHUB_SHA?.trim();
+  if (envSha) return envSha.slice(0, 7);
+  try {
+    const sha = execSync('git rev-parse --short HEAD', {
+      encoding: 'utf8',
+      stdio: ['ignore', 'pipe', 'ignore'],
+    }).trim();
+    if (sha) return sha;
+  } catch {
+    // Fallback when building outside a git checkout
+  }
+  return 'dev';
+}
 
 const PROD_CSP =
   "default-src 'self'; " +
@@ -32,6 +48,9 @@ const prodCspPlugin: Plugin = {
 
 export default defineConfig({
   base: './',
+  define: {
+    __APP_COMMIT__: JSON.stringify(resolveBuildCommit()),
+  },
   plugins: [
     react(),
     tailwindcss(),
