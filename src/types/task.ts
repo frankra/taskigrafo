@@ -15,8 +15,47 @@ export type FabPosition = 'left' | 'right';
  */
 export type VisualState = 'completed' | 'parent-completed' | 'overdue' | 'active';
 
+export type ListSyncMode = 'local' | 'personal-drive' | 'shared-drive';
+
+export type ListRole = 'owner' | 'writer' | 'reader';
+
+export interface ListCollaborator {
+  permissionId?: string;
+  email: string;
+  name: string | null;
+  picture: string | null;
+  role: ListRole;
+}
+
+export interface TaskList {
+  id: string;
+  name: string;
+  createdAt: number;
+  updatedAt: number;
+  role: ListRole;
+  syncMode: ListSyncMode;
+  /** Google Drive file ID for this list's JSON file */
+  driveFileId: string | null;
+  /** Last known ETag from Google Drive for If-Match concurrency control */
+  driveEtag: string | null;
+  /** Epoch ms of last successful sync for this list */
+  lastSyncedAt: number | null;
+  /** Local revision counter incremented on every local mutation to this list */
+  localRevision: number;
+  /** Value of localRevision at last successful sync */
+  lastSyncedRevision: number;
+  /** True when background sync pulled new changes while this list was inactive */
+  hasUnreadUpdates: boolean;
+  /** Collaborator emails (cached locally for display) */
+  sharedWith?: string[];
+  /** Live collaborator profiles fetched from Google Drive permissions (never stored in db.json) */
+  collaborators?: ListCollaborator[];
+}
+
 export interface Task {
   id: string;
+  /** Owning TaskList ID (defaults to 'default' for legacy single-list records) */
+  listId?: string;
   parentId: string | null;
   title: string;
   notes?: string;
@@ -24,6 +63,8 @@ export interface Task {
   priority: Priority;
   /** ISO date string (YYYY-MM-DD) or null */
   dueDate: string | null;
+  /** Optional assignee email for shared lists (scrubbed on delete) */
+  assigneeEmail?: string | null;
   /** Epoch milliseconds */
   createdAt: number;
   /** Epoch milliseconds (used for LWW merge) */
@@ -38,6 +79,8 @@ export interface Task {
 
 export interface DbSnapshot {
   version: 1;
+  listId?: string;
+  listName?: string;
   exportedAt: number;
   tasks: Task[];
 }
@@ -75,6 +118,8 @@ export interface SyncMeta {
 }
 
 export interface AppSettings {
+  /** Currently selected list ID */
+  activeListId: string;
   /** Default view on startup */
   viewMode: ViewMode;
   /** UI color theme */

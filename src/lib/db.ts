@@ -1,5 +1,5 @@
 import { openDB, type DBSchema, type IDBPDatabase } from 'idb';
-import type { AppSettings, SyncMeta, Task } from '../types/task';
+import type { AppSettings, SyncMeta, Task, TaskList } from '../types/task';
 
 interface TaskGraphDB extends DBSchema {
   tasks: {
@@ -22,10 +22,33 @@ const DB_VERSION = 1;
 const SYNC_META_KEY = 'syncMeta';
 const SETTINGS_KEY = 'settings';
 const DRIVE_SESSION_KEY = 'driveSession';
+const TASK_LISTS_KEY = 'taskLists';
+
+export const DEFAULT_LIST_ID = 'default';
+
+export function createDefaultTaskList(legacyMeta?: Partial<SyncMeta>): TaskList {
+  const now = Date.now();
+  return {
+    id: DEFAULT_LIST_ID,
+    name: 'Personal',
+    createdAt: now,
+    updatedAt: now,
+    role: 'owner',
+    syncMode: 'personal-drive',
+    driveFileId: legacyMeta?.driveFileId ?? null,
+    driveEtag: legacyMeta?.driveEtag ?? null,
+    lastSyncedAt: legacyMeta?.lastSyncedAt ?? null,
+    localRevision: legacyMeta?.localRevision ?? 0,
+    lastSyncedRevision: legacyMeta?.lastSyncedRevision ?? 0,
+    hasUnreadUpdates: false,
+  };
+}
 
 export interface PersistedDriveSession {
   token: string;
   expiresAt: number;
+  /** Granted OAuth scopes for this token (e.g. drive.appdata, drive.file) */
+  scopes?: string[];
 }
 
 export const DEFAULT_SYNC_META: SyncMeta = {
@@ -42,6 +65,7 @@ export const DEFAULT_SYNC_META: SyncMeta = {
 };
 
 export const DEFAULT_SETTINGS: AppSettings = {
+  activeListId: DEFAULT_LIST_ID,
   viewMode: 'graph',
   theme: 'light',
   fabPosition: 'right',
@@ -151,7 +175,11 @@ export async function getDriveSession(): Promise<PersistedDriveSession | null> {
     await db.delete('meta', DRIVE_SESSION_KEY);
     return null;
   }
-  return { token: saved.token, expiresAt: saved.expiresAt };
+  return {
+    token: saved.token,
+    expiresAt: saved.expiresAt,
+    ...(Array.isArray(saved.scopes) ? { scopes: saved.scopes } : {}),
+  };
 }
 
 export async function saveDriveSession(session: PersistedDriveSession | null): Promise<void> {
@@ -161,4 +189,16 @@ export async function saveDriveSession(session: PersistedDriveSession | null): P
     return;
   }
   await db.put('meta', session, DRIVE_SESSION_KEY);
+}
+
+export async function getTaskLists(): Promise<TaskList[] | null> {
+  const db = await getDb();
+  const saved = (await db.get('meta', TASK_LISTS_KEY)) as TaskList[] | undefined;
+  if (!Array.isArray(saved) || saved.length === 0) return null;
+  return saved;
+}
+
+export async function saveTaskLists(lists: TaskList[]): Promise<void> {
+  const db = await getDb();
+  await db.put('meta', lists, TASK_LISTS_KEY);
 }

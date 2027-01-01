@@ -22,7 +22,7 @@ import {
   PRIORITY_LABELS,
   wouldCreateCycle,
 } from '../lib/tree';
-import type { Priority, Task, VisualState } from '../types/task';
+import type { ListCollaborator, Priority, Task, VisualState } from '../types/task';
 
 interface ListViewProps {
   liveMap: Map<string, Task>;
@@ -32,6 +32,8 @@ interface ListViewProps {
   collapsedIds: Set<string>;
   visibleTaskIds: Set<string> | null;
   visibleArchivedTaskIds: Set<string> | null;
+  collaborators?: ListCollaborator[];
+  readOnly?: boolean;
   onToggleComplete: (taskId: string) => void;
   onArchiveTask: (taskId: string) => void;
   onUnarchiveTask: (taskId: string) => void;
@@ -104,6 +106,8 @@ export function ListView({
   collapsedIds,
   visibleTaskIds,
   visibleArchivedTaskIds,
+  collaborators = [],
+  readOnly = false,
   onToggleComplete,
   onArchiveTask,
   onUnarchiveTask,
@@ -122,6 +126,11 @@ export function ListView({
   const inlineInputRef = useRef<HTMLInputElement>(null);
   const [archiveOpen, setArchiveOpen] = useState(false);
   const [expandedArchivedIds, setExpandedArchivedIds] = useState<Set<string>>(() => new Set());
+  const collaboratorByEmail = useMemo(() => {
+    const map = new Map<string, ListCollaborator>();
+    for (const c of collaborators) map.set(c.email.toLowerCase(), c);
+    return map;
+  }, [collaborators]);
 
   /**
    * Session-only sibling order overrides created by drag-and-drop.
@@ -612,15 +621,17 @@ export function ListView({
                       style={{ paddingLeft: `${8 + indentPx}px` }}
                     >
                       {/* Drag handle (touch + mouse) */}
-                      <button
-                        type="button"
-                        onPointerDown={(e) => handleDragStart(e, task)}
-                        aria-label={`Drag to reorder ${task.title}`}
-                        title="Drag up/down to reorder, left/right to nest or un-nest"
-                        className="flex h-6 w-5 shrink-0 touch-none items-center justify-center rounded text-slate-300 hover:bg-slate-100 hover:text-slate-600 active:cursor-grabbing dark:text-slate-600 dark:hover:bg-slate-800 dark:hover:text-slate-300 cursor-grab"
-                      >
-                        <GripVertical className="h-4 w-4" />
-                      </button>
+                      {!readOnly && (
+                        <button
+                          type="button"
+                          onPointerDown={(e) => handleDragStart(e, task)}
+                          aria-label={`Drag to reorder ${task.title}`}
+                          title="Drag up/down to reorder, left/right to nest or un-nest"
+                          className="flex h-6 w-5 shrink-0 touch-none items-center justify-center rounded text-slate-300 hover:bg-slate-100 hover:text-slate-600 active:cursor-grabbing dark:text-slate-600 dark:hover:bg-slate-800 dark:hover:text-slate-300 cursor-grab"
+                        >
+                          <GripVertical className="h-4 w-4" />
+                        </button>
+                      )}
 
                       {/* Collapse / expand button */}
                       <div className="flex h-5 w-5 shrink-0 items-center justify-center">
@@ -643,9 +654,10 @@ export function ListView({
                       {/* Checkbox */}
                       <button
                         type="button"
+                        disabled={readOnly}
                         onClick={() => onToggleComplete(task.id)}
                         aria-label={task.completed ? 'Mark as undone' : 'Mark as done'}
-                        className={`flex h-4.5 w-4.5 shrink-0 items-center justify-center rounded-md border transition-colors cursor-pointer ${
+                        className={`flex h-4.5 w-4.5 shrink-0 items-center justify-center rounded-md border transition-colors ${readOnly ? 'cursor-default opacity-80' : 'cursor-pointer'} ${
                           task.completed
                             ? 'border-emerald-500 bg-emerald-500 text-white'
                             : state === 'parent-completed'
@@ -671,6 +683,28 @@ export function ListView({
 
                       {/* Badges */}
                       <div className="flex shrink-0 items-center gap-1.5">
+                        {task.assigneeEmail && (() => {
+                          const collab = collaboratorByEmail.get(task.assigneeEmail.toLowerCase());
+                          const label = collab?.name ?? task.assigneeEmail;
+                          const initials = label.slice(0, 2).toUpperCase();
+                          return collab?.picture ? (
+                            <img
+                              src={collab.picture}
+                              alt={label}
+                              title={`Assigned to ${label}`}
+                              referrerPolicy="no-referrer"
+                              className="h-5 w-5 shrink-0 rounded-full border border-slate-200 object-cover dark:border-slate-700"
+                            />
+                          ) : (
+                            <span
+                              title={`Assigned to ${label}`}
+                              className="flex h-5 w-5 shrink-0 items-center justify-center rounded-full bg-indigo-100 text-[9px] font-bold text-indigo-700 dark:bg-indigo-900/70 dark:text-indigo-200"
+                            >
+                              {initials}
+                            </span>
+                          );
+                        })()}
+
                         {row.totalDescendantCount > 0 && (
                           <span
                             className="hidden rounded bg-slate-100 px-1.5 py-0.5 text-[10px] font-medium text-slate-500 dark:bg-slate-800 dark:text-slate-400 sm:inline"
@@ -703,46 +737,48 @@ export function ListView({
                       </div>
 
                       {/* Actions (Edit button hidden on mobile since tapping task name opens Edit) */}
-                      <div className="flex shrink-0 items-center gap-0.5 opacity-85 sm:opacity-0 sm:group-hover:opacity-100 sm:group-focus-within:opacity-100 transition-opacity">
-                        <button
-                          type="button"
-                          onClick={() => startInlineSubtask(task.id)}
-                          title="Add subtask underneath (Shift+Enter)"
-                          aria-label={`Add subtask under ${task.title}`}
-                          className="rounded p-1 text-slate-500 hover:bg-indigo-50 hover:text-indigo-700 dark:text-slate-400 dark:hover:bg-indigo-950/60 dark:hover:text-indigo-300 cursor-pointer"
-                        >
-                          <CornerDownRight className="h-3.5 w-3.5" />
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => onEditTask(task)}
-                          title="Edit task (Enter)"
-                          aria-label="Edit task"
-                          className="hidden rounded p-1 text-slate-500 hover:bg-slate-200/60 hover:text-slate-900 dark:text-slate-400 dark:hover:bg-slate-700 dark:hover:text-white sm:inline-flex cursor-pointer"
-                        >
-                          <Edit3 className="h-3.5 w-3.5" />
-                        </button>
-                        {row.depth === 0 && task.completed && (
+                      {!readOnly && (
+                        <div className="flex shrink-0 items-center gap-0.5 opacity-85 sm:opacity-0 sm:group-hover:opacity-100 sm:group-focus-within:opacity-100 transition-opacity">
                           <button
                             type="button"
-                            onClick={() => onArchiveTask(task.id)}
-                            title="Archive completed task"
-                            aria-label={`Archive ${task.title}`}
-                            className="rounded p-1 text-slate-500 hover:bg-slate-200/70 hover:text-slate-900 dark:text-slate-400 dark:hover:bg-slate-700 dark:hover:text-white cursor-pointer"
+                            onClick={() => startInlineSubtask(task.id)}
+                            title="Add subtask underneath (Shift+Enter)"
+                            aria-label={`Add subtask under ${task.title}`}
+                            className="rounded p-1 text-slate-500 hover:bg-indigo-50 hover:text-indigo-700 dark:text-slate-400 dark:hover:bg-indigo-950/60 dark:hover:text-indigo-300 cursor-pointer"
                           >
-                            <Archive className="h-3.5 w-3.5" />
+                            <CornerDownRight className="h-3.5 w-3.5" />
                           </button>
-                        )}
-                        <button
-                          type="button"
-                          onClick={() => onRequestDelete(task)}
-                          title="Delete task (Del)"
-                          aria-label="Delete task"
-                          className="rounded p-1 text-slate-500 hover:bg-rose-100/70 hover:text-rose-600 dark:text-slate-400 dark:hover:bg-rose-950/60 dark:hover:text-rose-400 cursor-pointer"
-                        >
-                          <Trash2 className="h-3.5 w-3.5" />
-                        </button>
-                      </div>
+                          <button
+                            type="button"
+                            onClick={() => onEditTask(task)}
+                            title="Edit task (Enter)"
+                            aria-label="Edit task"
+                            className="hidden rounded p-1 text-slate-500 hover:bg-slate-200/60 hover:text-slate-900 dark:text-slate-400 dark:hover:bg-slate-700 dark:hover:text-white sm:inline-flex cursor-pointer"
+                          >
+                            <Edit3 className="h-3.5 w-3.5" />
+                          </button>
+                          {row.depth === 0 && task.completed && (
+                            <button
+                              type="button"
+                              onClick={() => onArchiveTask(task.id)}
+                              title="Archive completed task"
+                              aria-label={`Archive ${task.title}`}
+                              className="rounded p-1 text-slate-500 hover:bg-slate-200/70 hover:text-slate-900 dark:text-slate-400 dark:hover:bg-slate-700 dark:hover:text-white cursor-pointer"
+                            >
+                              <Archive className="h-3.5 w-3.5" />
+                            </button>
+                          )}
+                          <button
+                            type="button"
+                            onClick={() => onRequestDelete(task)}
+                            title="Delete task (Del)"
+                            aria-label="Delete task"
+                            className="rounded p-1 text-slate-500 hover:bg-rose-100/70 hover:text-rose-600 dark:text-slate-400 dark:hover:bg-rose-950/60 dark:hover:text-rose-400 cursor-pointer"
+                          >
+                            <Trash2 className="h-3.5 w-3.5" />
+                          </button>
+                        </div>
+                      )}
                     </div>
 
                     {/* Inline in-place subtask input aligned to exact child task geometry */}
@@ -809,27 +845,29 @@ export function ListView({
           )}
 
           {/* Quick-add bar */}
-          <form
-            onSubmit={handleQuickAddSubmit}
-            className="flex items-center gap-2 rounded-xl border border-slate-200 bg-white p-2 shadow-xs dark:border-slate-800 dark:bg-slate-900"
-          >
-            <Plus className="ml-1 h-4 w-4 shrink-0 text-slate-400" />
-            <input
-              type="text"
-              maxLength={300}
-              value={quickTitle}
-              onChange={(e) => setQuickTitle(e.target.value)}
-              placeholder="Quick add root task..."
-              className="flex-1 bg-transparent text-xs text-slate-900 placeholder:text-slate-400 focus:outline-none dark:text-slate-100 dark:placeholder:text-slate-500 sm:text-sm"
-            />
-            <button
-              type="submit"
-              disabled={!quickTitle.trim()}
-              className="rounded-lg bg-slate-900 px-3 py-1.5 text-xs font-medium text-white transition-colors hover:bg-slate-800 disabled:opacity-35 dark:bg-indigo-600 dark:hover:bg-indigo-500 cursor-pointer"
+          {!readOnly && (
+            <form
+              onSubmit={handleQuickAddSubmit}
+              className="flex items-center gap-2 rounded-xl border border-slate-200 bg-white p-2 shadow-xs dark:border-slate-800 dark:bg-slate-900"
             >
-              Add
-            </button>
-          </form>
+              <Plus className="ml-1 h-4 w-4 shrink-0 text-slate-400" />
+              <input
+                type="text"
+                maxLength={300}
+                value={quickTitle}
+                onChange={(e) => setQuickTitle(e.target.value)}
+                placeholder="Quick add root task..."
+                className="flex-1 bg-transparent text-xs text-slate-900 placeholder:text-slate-400 focus:outline-none dark:text-slate-100 dark:placeholder:text-slate-500 sm:text-sm"
+              />
+              <button
+                type="submit"
+                disabled={!quickTitle.trim()}
+                className="rounded-lg bg-slate-900 px-3 py-1.5 text-xs font-medium text-white transition-colors hover:bg-slate-800 disabled:opacity-35 dark:bg-indigo-600 dark:hover:bg-indigo-500 cursor-pointer"
+              >
+                Add
+              </button>
+            </form>
+          )}
 
           {/* Collapsible Archived section (Google Keep-style) */}
           {archivedRoots.length > 0 && (
@@ -942,7 +980,7 @@ export function ListView({
                           </div>
 
                           {/* Actions on archived root rows */}
-                          {row.depth === 0 && (
+                          {row.depth === 0 && !readOnly && (
                             <div className="flex shrink-0 items-center gap-0.5">
                               <button
                                 type="button"

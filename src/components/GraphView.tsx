@@ -10,13 +10,15 @@ import {
   ZoomOut,
 } from 'lucide-react';
 import { formatDueDate, getSubtreeStats, PRIORITY_LABELS } from '../lib/tree';
-import type { FabPosition, Priority, Task, VisualState } from '../types/task';
+import type { FabPosition, ListCollaborator, Priority, Task, VisualState } from '../types/task';
 
 interface GraphViewProps {
   childrenMap: Map<string | null, Task[]>;
   visualStates: Map<string, VisualState>;
   visibleTaskIds: Set<string> | null;
   fabPosition: FabPosition;
+  collaborators?: ListCollaborator[];
+  readOnly?: boolean;
   onToggleComplete: (taskId: string) => void;
   onAddSubtask: (parentId: string | null) => void;
   onEditTask: (task: Task) => void;
@@ -88,11 +90,18 @@ export function GraphView({
   visualStates,
   visibleTaskIds,
   fabPosition,
+  collaborators = [],
+  readOnly = false,
   onToggleComplete,
   onAddSubtask,
   onEditTask,
   onRequestDelete,
 }: GraphViewProps) {
+  const collaboratorByEmail = useMemo(() => {
+    const map = new Map<string, ListCollaborator>();
+    for (const c of collaborators) map.set(c.email.toLowerCase(), c);
+    return map;
+  }, [collaborators]);
   const containerRef = useRef<HTMLDivElement>(null);
   const [transform, setTransform] = useState({ x: 40, y: 40, scale: 1 });
   const [isDragging, setIsDragging] = useState(false);
@@ -505,7 +514,7 @@ export function GraphView({
             <p className="text-sm font-medium text-slate-600 dark:text-slate-400">
               {visibleTaskIds !== null ? 'No matching tasks found.' : 'Your task graph is empty.'}
             </p>
-            {visibleTaskIds === null && (
+            {visibleTaskIds === null && !readOnly && (
               <button
                 type="button"
                 onClick={() => onAddSubtask(null)}
@@ -583,9 +592,10 @@ export function GraphView({
                     <div className="flex items-start gap-2">
                       <button
                         type="button"
+                        disabled={readOnly}
                         onClick={() => onToggleComplete(task.id)}
                         aria-label={task.completed ? 'Mark as undone' : 'Mark as done'}
-                        className={`mt-0.5 flex h-4.5 w-4.5 shrink-0 items-center justify-center rounded-md border transition-colors cursor-pointer ${
+                        className={`mt-0.5 flex h-4.5 w-4.5 shrink-0 items-center justify-center rounded-md border transition-colors ${readOnly ? 'cursor-default opacity-80' : 'cursor-pointer'} ${
                           task.completed
                             ? 'border-emerald-500 bg-emerald-500 text-white'
                             : state === 'parent-completed'
@@ -637,41 +647,67 @@ export function GraphView({
                             {node.completedDescendantCount}/{node.totalDescendantCount}
                           </span>
                         )}
+
+                        {task.assigneeEmail && (() => {
+                          const collab = collaboratorByEmail.get(task.assigneeEmail.toLowerCase());
+                          const label = collab?.name ?? task.assigneeEmail;
+                          const initials = label.slice(0, 2).toUpperCase();
+                          return collab?.picture ? (
+                            <img
+                              src={collab.picture}
+                              alt={label}
+                              title={`Assigned to ${label}`}
+                              referrerPolicy="no-referrer"
+                              className="h-4.5 w-4.5 shrink-0 rounded-full border border-slate-200 object-cover dark:border-slate-700"
+                            />
+                          ) : (
+                            <span
+                              title={`Assigned to ${label}`}
+                              className="flex h-4.5 w-4.5 shrink-0 items-center justify-center rounded-full bg-indigo-100 text-[9px] font-bold text-indigo-700 dark:bg-indigo-900/70 dark:text-indigo-200"
+                            >
+                              {initials}
+                            </span>
+                          );
+                        })()}
                       </div>
 
                       {/* Hover/touch actions */}
-                      <div className="flex shrink-0 items-center gap-0.5 opacity-90 sm:opacity-0 sm:group-hover:opacity-100 sm:focus-within:opacity-100 transition-opacity">
-                        <button
-                          type="button"
-                          onClick={() => onEditTask(task)}
-                          title="Edit task"
-                          aria-label="Edit task"
-                          className="rounded p-1 text-slate-500 hover:bg-slate-100 hover:text-slate-900 dark:text-slate-400 dark:hover:bg-slate-800 dark:hover:text-slate-100 cursor-pointer"
-                        >
-                          <Edit3 className="h-3.5 w-3.5" />
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => onRequestDelete(task)}
-                          title="Delete task"
-                          aria-label="Delete task"
-                          className="rounded p-1 text-slate-500 hover:bg-rose-50 hover:text-rose-600 dark:text-slate-400 dark:hover:bg-rose-950/60 dark:hover:text-rose-400 cursor-pointer"
-                        >
-                          <Trash2 className="h-3.5 w-3.5" />
-                        </button>
-                      </div>
+                      {!readOnly && (
+                        <div className="flex shrink-0 items-center gap-0.5 opacity-90 sm:opacity-0 sm:group-hover:opacity-100 sm:focus-within:opacity-100 transition-opacity">
+                          <button
+                            type="button"
+                            onClick={() => onEditTask(task)}
+                            title="Edit task"
+                            aria-label="Edit task"
+                            className="rounded p-1 text-slate-500 hover:bg-slate-100 hover:text-slate-900 dark:text-slate-400 dark:hover:bg-slate-800 dark:hover:text-slate-100 cursor-pointer"
+                          >
+                            <Edit3 className="h-3.5 w-3.5" />
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => onRequestDelete(task)}
+                            title="Delete task"
+                            aria-label="Delete task"
+                            className="rounded p-1 text-slate-500 hover:bg-rose-50 hover:text-rose-600 dark:text-slate-400 dark:hover:bg-rose-950/60 dark:hover:text-rose-400 cursor-pointer"
+                          >
+                            <Trash2 className="h-3.5 w-3.5" />
+                          </button>
+                        </div>
+                      )}
                     </div>
 
                     {/* Quick Add Subtask (+) button on right edge */}
-                    <button
-                      type="button"
-                      onClick={() => onAddSubtask(task.id)}
-                      title="Add subtask"
-                      aria-label={`Add subtask to ${task.title}`}
-                      className="absolute top-1/2 -right-3 flex h-6 w-6 -translate-y-1/2 items-center justify-center rounded-full border border-slate-300 bg-white text-slate-500 shadow-sm transition-colors hover:border-indigo-400 hover:bg-indigo-600 hover:text-white dark:border-slate-600 dark:bg-slate-800 dark:text-slate-300 dark:hover:border-indigo-500 dark:hover:bg-indigo-600 dark:hover:text-white cursor-pointer"
-                    >
-                      <Plus className="h-3.5 w-3.5" />
-                    </button>
+                    {!readOnly && (
+                      <button
+                        type="button"
+                        onClick={() => onAddSubtask(task.id)}
+                        title="Add subtask"
+                        aria-label={`Add subtask to ${task.title}`}
+                        className="absolute top-1/2 -right-3 flex h-6 w-6 -translate-y-1/2 items-center justify-center rounded-full border border-slate-300 bg-white text-slate-500 shadow-sm transition-colors hover:border-indigo-400 hover:bg-indigo-600 hover:text-white dark:border-slate-600 dark:bg-slate-800 dark:text-slate-300 dark:hover:border-indigo-500 dark:hover:bg-indigo-600 dark:hover:text-white cursor-pointer"
+                      >
+                        <Plus className="h-3.5 w-3.5" />
+                      </button>
+                    )}
                   </div>
                 );
               })}

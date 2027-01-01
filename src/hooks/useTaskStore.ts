@@ -1,25 +1,41 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   clearAllTasks,
+  createDefaultTaskList,
+  DEFAULT_LIST_ID,
   DEFAULT_SETTINGS,
   DEFAULT_SYNC_META,
   getAllTasks,
   getDriveSession,
   getSettings,
   getSyncMeta,
+  getTaskLists,
   putTask,
   putTasks,
   replaceAllTasks,
   saveDriveSession,
   saveSettings,
   saveSyncMeta,
+  saveTaskLists,
 } from '../lib/db';
 import {
+  buildSharedDriveFilename,
+  createSharedDriveListFile,
   deleteRemoteDbFile,
+  DRIVE_APPDATA_SCOPE,
+  DRIVE_FILE_SCOPE,
+  DriveAccessRevokedError,
+  fetchDriveFileAccess,
   fetchDriveUserProfile,
+  getDriveFilenameForList,
+  isGooglePickerConfigured,
   isGoogleSyncConfigured,
+  listRemoteAppDataFiles,
+  openGoogleDrivePicker,
+  removeDriveFilePermission,
   requestGoogleAccessToken,
   revokeGoogleAccessToken,
+  shareDriveFileWithEmail,
   syncWithGoogleDrive,
 } from '../lib/driveSync';
 import { createSampleTasks } from '../lib/seed';
@@ -52,6 +68,7 @@ function toScrubbedTombstone(task: Task, now: number): Task {
     completed: false,
     priority: 'none',
     dueDate: null,
+    assigneeEmail: null,
     completedAt: null,
     archivedAt: null,
     deletedAt: now,
@@ -67,6 +84,7 @@ import type {
   SyncMeta,
   SyncStatusKind,
   Task,
+  TaskList,
   ThemeMode,
   ViewMode,
 } from '../types/task';
@@ -87,6 +105,7 @@ export interface TaskInput {
   priority: Priority;
   dueDate: string | null;
   parentId: string | null;
+  assigneeEmail?: string | null;
 }
 
 function isNetworkError(err: unknown): boolean {
@@ -110,16 +129,31 @@ function isNetworkError(err: unknown): boolean {
 export function useTaskStore() {
   const [tasks, setTasks] = useState<Task[]>([]);
   const tasksRef = useRef<Task[]>([]);
+  const [lists, setLists] = useState<TaskList[]>(() => [createDefaultTaskList()]);
+  const listsRef = useRef<TaskList[]>(lists);
   const [loaded, setLoaded] = useState(false);
   const [settings, setSettings] = useState<AppSettings>(DEFAULT_SETTINGS);
+  const activeListIdRef = useRef<string>(DEFAULT_LIST_ID);
   const [syncMeta, setSyncMeta] = useState<SyncMeta>(DEFAULT_SYNC_META);
   const syncMetaRef = useRef<SyncMeta>(DEFAULT_SYNC_META);
   const [isSyncing, setIsSyncing] = useState(false);
-  const [accessToken, setAccessToken] = useState<{ token: string; expiresAt: number } | null>(null);
+  const [accessToken, setAccessToken] = useState<{
+    token: string;
+    expiresAt: number;
+    scopes?: string[];
+  } | null>(null);
   const [nowMs, setNowMs] = useState(() => Date.now());
   const syncInFlightRef = useRef(false);
+  /** Monotonic timestamp floor to guard LWW against clock skew across collaborators */
+  const maxSeenTimestampRef = useRef(0);
   /** Bumped on destructive full-state replacements or Drive disconnect to abort stale sync commits */
   const syncEpochRef = useRef(0);
+
+  const nextMutationTimestamp = useCallback((): number => {
+    const next = Math.max(Date.now(), maxSeenTimestampRef.current + 1);
+    maxSeenTimestampRef.current = next;
+    return next;
+  }, []);
   /** Serializes all IndexedDB task writes so replaceAllTasks never races with concurrent putTask calls */
   const taskWriteQueueRef = useRef<Promise<void>>(Promise.resolve());
   const [collapsedIds, setCollapsedIds] = useState<Set<string>>(() => new Set());
@@ -139,6 +173,16 @@ export function useTaskStore() {
     setTasks(next);
     return next;
   }, []);
+
+  const applyListsUpdate = useCallback(
+    (updater: (prev: TaskList[]) => TaskList[]): Promise<TaskList[]> => {
+      const next = updater(listsRef.current);
+      listsRef.current = next;
+      setLists(next);
+      return saveTaskLists(next).then(() => next);
+    },
+    [],
+  );
 
   const applySyncMetaUpdate = useCallback(
     (updater: (prev: SyncMeta) => SyncMeta): Promise<SyncMeta> => {
@@ -179,32 +223,57 @@ export function useTaskStore() {
     let active = true;
     (async () => {
       try {
-        const [loadedTasks, loadedSettings, loadedMeta, loadedSession] = await Promise.all([
-          getAllTasks(),
-          getSettings(),
-          getSyncMeta(),
-          getDriveSession(),
-        ]);
+        const [loadedTasks, loadedSettings, loadedMeta, loadedSession, loadedLists] =
+          await Promise.all([
+            getAllTasks(),
+            getSettings(),
+            getSyncMeta(),
+            getDriveSession(),
+            getTaskLists(),
+          ]);
 
         if (!active) return;
 
-        if (loadedTasks.length === 0 && !loadedSettings.seeded) {
-          const sample = createSampleTasks();
-          const nextSettings: AppSettings = { ...loadedSettings, seeded: true };
+        const initialLists =
+          loadedLists && loadedLists.length > 0
+            ? loadedLists
+            : [createDefaultTaskList(loadedMeta)];
+        if (!loadedLists || loadedLists.length === 0) {
+          await saveTaskLists(initialLists);
+        }
+
+        const resolvedActiveListId = initialLists.some((l) => l.id === loadedSettings.activeListId)
+          ? loadedSettings.activeListId
+          : initialLists[0].id;
+        const normalizedSettings: AppSettings = {
+          ...loadedSettings,
+          activeListId: resolvedActiveListId,
+        };
+
+        listsRef.current = initialLists;
+        setLists(initialLists);
+        activeListIdRef.current = resolvedActiveListId;
+
+        if (loadedTasks.length === 0 && !normalizedSettings.seeded) {
+          const sample = createSampleTasks().map((t) => ({ ...t, listId: DEFAULT_LIST_ID }));
+          const nextSettings: AppSettings = { ...normalizedSettings, seeded: true };
           await Promise.all([putTasks(sample), saveSettings(nextSettings)]);
           if (!active) return;
           tasksRef.current = sample;
           setTasks(sample);
           setSettings(nextSettings);
         } else {
-          const pruned = pruneOldTombstones(loadedTasks);
+          const normalizedTasks = loadedTasks.map((t) =>
+            t.listId ? t : { ...t, listId: DEFAULT_LIST_ID },
+          );
+          const pruned = pruneOldTombstones(normalizedTasks);
           if (pruned.length !== loadedTasks.length) {
             await replaceAllTasks(pruned);
           }
           if (!active) return;
           tasksRef.current = pruned;
           setTasks(pruned);
-          setSettings(loadedSettings);
+          setSettings(normalizedSettings);
         }
 
         syncMetaRef.current = loadedMeta;
@@ -225,18 +294,69 @@ export function useTaskStore() {
     };
   }, [pushToast]);
 
-  // Derived maps & metrics
-  const liveMap = useMemo(() => buildLiveTaskMap(tasks), [tasks]);
-  const { activeTasks, archivedTasks } = useMemo(() => partitionTasksByArchive(tasks), [tasks]);
-  const childrenMap = useMemo(() => buildChildrenMap(tasks), [tasks]);
+  // Active list & derived maps/metrics (scoped to the currently selected list)
+  const activeListId = useMemo(() => {
+    if (lists.some((l) => l.id === settings.activeListId)) {
+      return settings.activeListId;
+    }
+    return lists[0]?.id ?? DEFAULT_LIST_ID;
+  }, [lists, settings.activeListId]);
+
+  useEffect(() => {
+    activeListIdRef.current = activeListId;
+  }, [activeListId]);
+
+  const activeList = useMemo(
+    () => lists.find((l) => l.id === activeListId) ?? lists[0],
+    [activeListId, lists],
+  );
+
+  const isActiveListReadOnly = activeList?.role === 'reader';
+
+  const activeListTasks = useMemo(
+    () => tasks.filter((t) => (t.listId ?? DEFAULT_LIST_ID) === activeListId),
+    [activeListId, tasks],
+  );
+
+  const listTaskCounts = useMemo(() => {
+    const counts = new Map<string, number>();
+    for (const l of lists) {
+      const listTasks = tasks.filter((t) => (t.listId ?? DEFAULT_LIST_ID) === l.id);
+      const { activeTasks: activeInList } = partitionTasksByArchive(listTasks);
+      counts.set(l.id, activeInList.length);
+    }
+    return counts;
+  }, [lists, tasks]);
+
+  const hasAnyUnreadListUpdates = useMemo(
+    () => lists.some((l) => l.id !== activeListId && l.hasUnreadUpdates),
+    [activeListId, lists],
+  );
+
+  const liveMap = useMemo(() => buildLiveTaskMap(activeListTasks), [activeListTasks]);
+  const { activeTasks, archivedTasks } = useMemo(
+    () => partitionTasksByArchive(activeListTasks),
+    [activeListTasks],
+  );
+  const childrenMap = useMemo(() => buildChildrenMap(activeListTasks), [activeListTasks]);
   const activeChildrenMap = useMemo(() => buildChildrenMap(activeTasks), [activeTasks]);
   const archivedChildrenMap = useMemo(() => buildChildrenMap(archivedTasks), [archivedTasks]);
-  const visualStates = useMemo(() => computeAllVisualStates(tasks), [tasks]);
-  const metrics = useMemo(() => computeGraphMetrics(tasks), [tasks]);
+  const visualStates = useMemo(() => computeAllVisualStates(activeListTasks), [activeListTasks]);
+  const metrics = useMemo(() => computeGraphMetrics(activeListTasks), [activeListTasks]);
 
-  const bumpLocalRevision = useCallback(async () => {
-    await applySyncMetaUpdate((prev) => ({ ...prev, localRevision: prev.localRevision + 1 }));
-  }, [applySyncMetaUpdate]);
+  const bumpLocalRevision = useCallback(
+    async (listId: string = activeListIdRef.current) => {
+      await Promise.all([
+        applyListsUpdate((prev) =>
+          prev.map((l) =>
+            l.id === listId ? { ...l, localRevision: l.localRevision + 1 } : l,
+          ),
+        ),
+        applySyncMetaUpdate((prev) => ({ ...prev, localRevision: prev.localRevision + 1 })),
+      ]);
+    },
+    [applyListsUpdate, applySyncMetaUpdate],
+  );
 
   // Tick every 15s while a Drive token exists so the countdown badge stays accurate
   // and expired tokens are promptly scrubbed from IndexedDB
@@ -259,7 +379,12 @@ export function useTaskStore() {
   const tokenMinutesLeft =
     accessToken && tokenRemainingMs > 0 ? Math.ceil(tokenRemainingMs / 60_000) : null;
   const isDriveConnected = Boolean(accessToken && tokenRemainingMs > 0);
-  const hasUnsyncedChanges = syncMeta.localRevision > syncMeta.lastSyncedRevision;
+  const hasUnsyncedChanges = useMemo(
+    () =>
+      syncMeta.localRevision > syncMeta.lastSyncedRevision ||
+      lists.some((l) => l.localRevision > l.lastSyncedRevision),
+    [lists, syncMeta.lastSyncedRevision, syncMeta.localRevision],
+  );
 
   const syncStatus: SyncStatusKind = useMemo(() => {
     if (isSyncing) return 'syncing';
@@ -288,15 +413,23 @@ export function useTaskStore() {
   // Task CRUD
   const createTask = useCallback(
     async (input: TaskInput): Promise<Task> => {
-      const now = Date.now();
+      const targetListId = activeListIdRef.current;
+      const targetList = listsRef.current.find((l) => l.id === targetListId);
+      if (targetList?.role === 'reader') {
+        pushToast('This shared list is view-only.', 'warning');
+        throw new Error('Read-only list');
+      }
+      const now = nextMutationTimestamp();
       const newTask: Task = {
         id: generateId(),
+        listId: targetListId,
         parentId: input.parentId,
         title: input.title.trim().slice(0, MAX_TITLE_LENGTH),
         notes: input.notes?.trim().slice(0, MAX_NOTES_LENGTH) || undefined,
         completed: false,
         priority: input.priority,
         dueDate: input.dueDate || null,
+        assigneeEmail: input.assigneeEmail ? input.assigneeEmail.trim().toLowerCase() : null,
         createdAt: now,
         updatedAt: now,
         completedAt: null,
@@ -306,7 +439,7 @@ export function useTaskStore() {
 
       applyTasksUpdate((prev) => [...prev, newTask]);
       await enqueueTaskWrite(() => putTask(newTask));
-      await bumpLocalRevision();
+      await bumpLocalRevision(targetListId);
 
       // Auto-expand parent so the newly created subtask is immediately visible
       if (newTask.parentId) {
@@ -341,7 +474,14 @@ export function useTaskStore() {
 
       return newTask;
     },
-    [applyTasksUpdate, bumpLocalRevision, enqueueTaskWrite, settings.viewMode],
+    [
+      applyTasksUpdate,
+      bumpLocalRevision,
+      enqueueTaskWrite,
+      nextMutationTimestamp,
+      pushToast,
+      settings.viewMode,
+    ],
   );
 
   const updateTask = useCallback(
@@ -349,6 +489,14 @@ export function useTaskStore() {
       const currentLiveMap = buildLiveTaskMap(tasksRef.current);
       const existing = currentLiveMap.get(taskId);
       if (!existing) return;
+
+      const ownerList = listsRef.current.find(
+        (l) => l.id === (existing.listId ?? activeListIdRef.current),
+      );
+      if (ownerList?.role === 'reader') {
+        pushToast('This shared list is view-only.', 'warning');
+        return;
+      }
 
       if (
         patch.parentId !== undefined &&
@@ -370,6 +518,12 @@ export function useTaskStore() {
           patch.notes !== undefined
             ? patch.notes.trim().slice(0, MAX_NOTES_LENGTH) || undefined
             : existing.notes,
+        assigneeEmail:
+          patch.assigneeEmail !== undefined
+            ? patch.assigneeEmail
+              ? patch.assigneeEmail.trim().toLowerCase()
+              : null
+            : (existing.assigneeEmail ?? null),
         // Only root tasks may carry archivedAt
         archivedAt:
           nextParentId !== null
@@ -377,14 +531,14 @@ export function useTaskStore() {
             : patch.archivedAt !== undefined
               ? patch.archivedAt
               : (existing.archivedAt ?? null),
-        updatedAt: Date.now(),
+        updatedAt: nextMutationTimestamp(),
       };
 
       applyTasksUpdate((prev) => prev.map((t) => (t.id === taskId ? updated : t)));
       await enqueueTaskWrite(() => putTask(updated));
-      await bumpLocalRevision();
+      await bumpLocalRevision(updated.listId ?? activeListIdRef.current);
     },
-    [applyTasksUpdate, bumpLocalRevision, enqueueTaskWrite, pushToast],
+    [applyTasksUpdate, bumpLocalRevision, enqueueTaskWrite, nextMutationTimestamp, pushToast],
   );
 
   const toggleTaskCompleted = useCallback(
@@ -517,7 +671,15 @@ export function useTaskStore() {
       const target = currentLiveMap.get(taskId);
       if (!target) return;
 
-      const now = Date.now();
+      const ownerList = listsRef.current.find(
+        (l) => l.id === (target.listId ?? activeListIdRef.current),
+      );
+      if (ownerList?.role === 'reader') {
+        pushToast('This shared list is view-only.', 'warning');
+        return;
+      }
+
+      const now = nextMutationTimestamp();
       const updatedRecords: Task[] = [];
       const previousRecords: Task[] = [];
 
@@ -548,9 +710,10 @@ export function useTaskStore() {
       }
 
       const byId = new Map(updatedRecords.map((r) => [r.id, r]));
+      const affectedListId = target.listId ?? activeListIdRef.current;
       applyTasksUpdate((prev) => prev.map((t) => byId.get(t.id) ?? t));
       await enqueueTaskWrite(() => putTasks(updatedRecords));
-      await bumpLocalRevision();
+      await bumpLocalRevision(affectedListId);
 
       let toastId: number | null = null;
       const undoAction: ToastMessage['action'] = {
@@ -574,7 +737,9 @@ export function useTaskStore() {
             }
             return updated;
           });
-          void enqueueTaskWrite(() => putTasks(restored)).then(() => bumpLocalRevision());
+          void enqueueTaskWrite(() => putTasks(restored)).then(() =>
+            bumpLocalRevision(affectedListId),
+          );
           pushToast(
             restored.length > 1 ? `Restored ${restored.length} tasks.` : 'Task restored.',
             'success',
@@ -602,7 +767,14 @@ export function useTaskStore() {
         );
       }
     },
-    [applyTasksUpdate, bumpLocalRevision, dismissToast, enqueueTaskWrite, pushToast],
+    [
+      applyTasksUpdate,
+      bumpLocalRevision,
+      dismissToast,
+      enqueueTaskWrite,
+      nextMutationTimestamp,
+      pushToast,
+    ],
   );
 
   // Collapse / Expand
@@ -738,17 +910,496 @@ export function useTaskStore() {
     [],
   );
 
+  const hasScope = (scopes: string[] | undefined, required: string): boolean => {
+    if (!scopes || scopes.length === 0) return required === DRIVE_APPDATA_SCOPE;
+    return scopes.includes(required);
+  };
+
+  /**
+   * Ensure a valid Google access token, incrementally requesting `drive.file`
+   * only when the user creates, shares, joins, or already has a shared Drive list.
+   */
+  const ensureDriveToken = useCallback(
+    async (opts?: { requireFileScope?: boolean; prompt?: '' | 'consent' }): Promise<{
+      token: string;
+      profilePatch: Partial<SyncMeta>;
+      scopes: string[];
+    }> => {
+      const needsFileScope =
+        Boolean(opts?.requireFileScope) ||
+        listsRef.current.some((l) => l.syncMode === 'shared-drive');
+      const requestedScopes = needsFileScope
+        ? [DRIVE_APPDATA_SCOPE, DRIVE_FILE_SCOPE]
+        : [DRIVE_APPDATA_SCOPE];
+
+      const validExisting =
+        accessToken &&
+        accessToken.expiresAt > Date.now() &&
+        (!needsFileScope || hasScope(accessToken.scopes, DRIVE_FILE_SCOPE)) &&
+        opts?.prompt !== 'consent';
+
+      if (validExisting && accessToken) {
+        let profilePatch: Partial<SyncMeta> = {};
+        if (!syncMetaRef.current.connectedEmail) {
+          profilePatch = await verifyAndBindDriveAccount(accessToken.token, syncMetaRef.current);
+        }
+        return {
+          token: accessToken.token,
+          profilePatch,
+          scopes: accessToken.scopes ?? [DRIVE_APPDATA_SCOPE],
+        };
+      }
+
+      const metaBeforeAuth = syncMetaRef.current;
+      const res = await requestGoogleAccessToken(
+        opts?.prompt ?? '',
+        metaBeforeAuth.connectedEmail,
+        requestedScopes,
+      );
+      const profilePatch = await verifyAndBindDriveAccount(res.accessToken, metaBeforeAuth);
+      const nextSession = {
+        token: res.accessToken,
+        expiresAt: res.expiresAt,
+        scopes: res.scopes,
+      };
+      setAccessToken(nextSession);
+      await saveDriveSession(nextSession);
+      setNowMs(Date.now());
+      if (Object.keys(profilePatch).length > 0) {
+        await applySyncMetaUpdate((prev) => ({ ...prev, ...profilePatch }));
+      }
+      return { token: res.accessToken, profilePatch, scopes: res.scopes };
+    },
+    [accessToken, applySyncMetaUpdate, verifyAndBindDriveAccount],
+  );
+
+  // List Management CRUD
+  const selectList = useCallback(
+    async (listId: string) => {
+      if (!listsRef.current.some((l) => l.id === listId)) return;
+      activeListIdRef.current = listId;
+      const nextSettings: AppSettings = { ...settings, activeListId: listId };
+      setSettings(nextSettings);
+      await saveSettings(nextSettings);
+      // Clear unread indicator when opening the list
+      if (listsRef.current.some((l) => l.id === listId && l.hasUnreadUpdates)) {
+        await applyListsUpdate((prev) =>
+          prev.map((l) => (l.id === listId ? { ...l, hasUnreadUpdates: false } : l)),
+        );
+      }
+    },
+    [applyListsUpdate, settings],
+  );
+
+  const createList = useCallback(
+    async (input: {
+      name: string;
+      shareWithDrive?: boolean;
+      sharedWith?: string[];
+    }): Promise<TaskList> => {
+      const now = Date.now();
+      const trimmedName = input.name.trim().slice(0, 60) || 'Untitled List';
+      const cleanedEmails = Array.from(
+        new Set(
+          (input.sharedWith ?? [])
+            .map((e) => e.trim().toLowerCase())
+            .filter((e) => e.length > 0),
+        ),
+      );
+      const listId = generateId();
+
+      // Phase 2: Live shared list creation in Google Drive (`drive.file`)
+      if (input.shareWithDrive) {
+        if (!isGoogleSyncConfigured()) {
+          throw new Error('Google Drive sync is not configured for this build.');
+        }
+        const { token } = await ensureDriveToken({ requireFileScope: true });
+        const snapshot: DbSnapshot = {
+          version: 1,
+          listId,
+          listName: trimmedName,
+          exportedAt: now,
+          tasks: [],
+        };
+        const created = await createSharedDriveListFile(token, snapshot, trimmedName);
+
+        const failedEmails: string[] = [];
+        for (const email of cleanedEmails) {
+          try {
+            await shareDriveFileWithEmail(token, created.fileId, email, 'writer');
+          } catch {
+            failedEmails.push(email);
+          }
+        }
+
+        let collaborators = undefined;
+        try {
+          const access = await fetchDriveFileAccess(
+            token,
+            created.fileId,
+            syncMetaRef.current.connectedEmail,
+          );
+          collaborators = access.collaborators;
+        } catch {
+          // Best-effort initial collaborator fetch
+        }
+
+        const sharedList: TaskList = {
+          id: listId,
+          name: trimmedName,
+          createdAt: now,
+          updatedAt: now,
+          role: 'owner',
+          syncMode: 'shared-drive',
+          driveFileId: created.fileId,
+          driveEtag: created.etag,
+          lastSyncedAt: now,
+          localRevision: 0,
+          lastSyncedRevision: 0,
+          hasUnreadUpdates: false,
+          sharedWith: cleanedEmails.filter((e) => !failedEmails.includes(e)),
+          collaborators,
+        };
+
+        await applyListsUpdate((prev) => [...prev, sharedList]);
+        activeListIdRef.current = sharedList.id;
+        const nextSettings: AppSettings = { ...settings, activeListId: sharedList.id };
+        setSettings(nextSettings);
+        await saveSettings(nextSettings);
+
+        if (failedEmails.length > 0) {
+          pushToast(
+            `Created “${trimmedName}”, but could not invite: ${failedEmails.join(', ')}.`,
+            'warning',
+            { durationMs: 6000 },
+          );
+        } else {
+          pushToast(
+            cleanedEmails.length > 0
+              ? `Created & shared “${trimmedName}” with ${cleanedEmails.length} ${cleanedEmails.length === 1 ? 'person' : 'people'}.`
+              : `Created shared Drive list “${trimmedName}”.`,
+            'success',
+          );
+        }
+        return sharedList;
+      }
+
+      const newList: TaskList = {
+        id: listId,
+        name: trimmedName,
+        createdAt: now,
+        updatedAt: now,
+        role: 'owner',
+        syncMode: 'personal-drive',
+        driveFileId: null,
+        driveEtag: null,
+        lastSyncedAt: null,
+        localRevision: 1,
+        lastSyncedRevision: 0,
+        hasUnreadUpdates: false,
+      };
+
+      await applyListsUpdate((prev) => [...prev, newList]);
+      activeListIdRef.current = newList.id;
+      const nextSettings: AppSettings = { ...settings, activeListId: newList.id };
+      setSettings(nextSettings);
+      await saveSettings(nextSettings);
+      await applySyncMetaUpdate((prev) => ({ ...prev, localRevision: prev.localRevision + 1 }));
+      pushToast(`Created list “${trimmedName}”.`, 'success');
+      return newList;
+    },
+    [applyListsUpdate, applySyncMetaUpdate, ensureDriveToken, pushToast, settings],
+  );
+
+  const shareListWithEmail = useCallback(
+    async (listId: string, email: string, role: 'writer' | 'reader' = 'writer') => {
+      if (listId === DEFAULT_LIST_ID) {
+        pushToast(
+          'Your Personal list cannot be shared. Create a new list to share with others.',
+          'warning',
+        );
+        return;
+      }
+      const target = listsRef.current.find((l) => l.id === listId);
+      if (!target || target.role !== 'owner') {
+        pushToast('Only the list owner can invite collaborators.', 'warning');
+        return;
+      }
+      if (!isGoogleSyncConfigured()) {
+        pushToast('Google Drive sync is not configured for this build.', 'warning');
+        return;
+      }
+
+      const cleanedEmail = email.trim().toLowerCase();
+      const { token } = await ensureDriveToken({ requireFileScope: true });
+      let fileId = target.driveFileId;
+      let etag = target.driveEtag;
+
+      // Convert personal list -> shared Drive list on first share
+      if (target.syncMode !== 'shared-drive' || !fileId) {
+        const listTasks = tasksRef.current.filter(
+          (t) => (t.listId ?? DEFAULT_LIST_ID) === listId,
+        );
+        const snapshot: DbSnapshot = {
+          version: 1,
+          listId: target.id,
+          listName: target.name,
+          exportedAt: Date.now(),
+          tasks: pruneOldTombstones(listTasks),
+        };
+        const created = await createSharedDriveListFile(token, snapshot, target.name);
+        fileId = created.fileId;
+        etag = created.etag;
+      }
+
+      await shareDriveFileWithEmail(token, fileId, cleanedEmail, role);
+      const access = await fetchDriveFileAccess(token, fileId, syncMetaRef.current.connectedEmail);
+
+      await applyListsUpdate((prev) =>
+        prev.map((l) =>
+          l.id === listId
+            ? {
+                ...l,
+                syncMode: 'shared-drive',
+                driveFileId: fileId,
+                driveEtag: etag,
+                lastSyncedAt: Date.now(),
+                sharedWith: Array.from(new Set([...(l.sharedWith ?? []), cleanedEmail])),
+                collaborators: access.collaborators,
+              }
+            : l,
+        ),
+      );
+
+      pushToast(`Shared “${target.name}” with ${cleanedEmail}.`, 'success');
+    },
+    [applyListsUpdate, ensureDriveToken, pushToast],
+  );
+
+  const removeListCollaborator = useCallback(
+    async (listId: string, permissionId: string, emailLabel?: string) => {
+      const target = listsRef.current.find((l) => l.id === listId);
+      if (!target || target.role !== 'owner' || !target.driveFileId) return;
+      const { token } = await ensureDriveToken({ requireFileScope: true });
+      await removeDriveFilePermission(token, target.driveFileId, permissionId);
+      const access = await fetchDriveFileAccess(
+        token,
+        target.driveFileId,
+        syncMetaRef.current.connectedEmail,
+      );
+      await applyListsUpdate((prev) =>
+        prev.map((l) =>
+          l.id === listId
+            ? {
+                ...l,
+                collaborators: access.collaborators,
+                sharedWith: access.collaborators
+                  .filter((c) => c.role !== 'owner')
+                  .map((c) => c.email),
+              }
+            : l,
+        ),
+      );
+      pushToast(
+        emailLabel ? `Removed ${emailLabel} from “${target.name}”.` : 'Collaborator removed.',
+        'info',
+      );
+    },
+    [applyListsUpdate, ensureDriveToken, pushToast],
+  );
+
+  const joinSharedList = useCallback(async () => {
+    if (!isGoogleSyncConfigured()) {
+      pushToast('Google Drive sync is not configured for this build.', 'warning');
+      return;
+    }
+    if (!isGooglePickerConfigured()) {
+      pushToast(
+        'Joining shared lists requires VITE_GOOGLE_API_KEY (with Google Picker API enabled).',
+        'warning',
+        { durationMs: 7000 },
+      );
+      return;
+    }
+
+    try {
+      const { token } = await ensureDriveToken({ requireFileScope: true });
+      const picked = await openGoogleDrivePicker(token);
+      if (!picked) return;
+
+      // Already joined? Just switch to it
+      const existing = listsRef.current.find((l) => l.driveFileId === picked.fileId);
+      if (existing) {
+        await selectList(existing.id);
+        pushToast(`Switched to “${existing.name}”.`, 'info');
+        return;
+      }
+
+      const access = await fetchDriveFileAccess(
+        token,
+        picked.fileId,
+        syncMetaRef.current.connectedEmail,
+      );
+
+      const outcome = await syncWithGoogleDrive(
+        token,
+        [],
+        { driveFileId: picked.fileId, driveEtag: null },
+        {
+          skipUploadIfUnchanged: true,
+          readOnly: !access.canEdit,
+          space: 'drive',
+        },
+      );
+
+      const fallbackName = picked.name
+        .replace(/^Taskigrafo\s*-\s*/i, '')
+        .replace(/\.(taskigrafo|json)$/i, '')
+        .trim();
+      const newListId = generateId();
+      const now = Date.now();
+      const joinedList: TaskList = {
+        id: newListId,
+        name: outcome.remoteListName || fallbackName || 'Shared List',
+        createdAt: now,
+        updatedAt: now,
+        role: access.myRole,
+        syncMode: 'shared-drive',
+        driveFileId: picked.fileId,
+        driveEtag: outcome.metaPatch.driveEtag ?? null,
+        lastSyncedAt: now,
+        localRevision: 0,
+        lastSyncedRevision: 0,
+        hasUnreadUpdates: false,
+        collaborators: access.collaborators,
+        sharedWith: access.collaborators.filter((c) => c.role !== 'owner').map((c) => c.email),
+      };
+
+      // Update monotonic timestamp floor from remote tasks
+      for (const t of outcome.tasks) {
+        if (t.updatedAt > maxSeenTimestampRef.current) {
+          maxSeenTimestampRef.current = t.updatedAt;
+        }
+      }
+
+      const stampedTasks = outcome.tasks.map((t) => ({ ...t, listId: newListId }));
+      await enqueueTaskWrite(async () => {
+        const nextAll = [...tasksRef.current, ...stampedTasks];
+        tasksRef.current = nextAll;
+        setTasks(nextAll);
+        await replaceAllTasks(nextAll);
+      });
+
+      await applyListsUpdate((prev) => [...prev, joinedList]);
+      activeListIdRef.current = newListId;
+      const nextSettings: AppSettings = { ...settings, activeListId: newListId };
+      setSettings(nextSettings);
+      await saveSettings(nextSettings);
+
+      pushToast(
+        access.canEdit
+          ? `Joined shared list “${joinedList.name}”.`
+          : `Joined “${joinedList.name}” (view-only).`,
+        'success',
+      );
+    } catch (err) {
+      pushToast(
+        err instanceof Error ? err.message : 'Could not join shared list.',
+        'error',
+        { durationMs: 7000 },
+      );
+    }
+  }, [applyListsUpdate, enqueueTaskWrite, ensureDriveToken, pushToast, selectList, settings]);
+
+  const renameList = useCallback(
+    async (listId: string, newName: string) => {
+      const trimmed = newName.trim().slice(0, 60);
+      if (!trimmed) return;
+      const now = Date.now();
+      await applyListsUpdate((prev) =>
+        prev.map((l) =>
+          l.id === listId
+            ? { ...l, name: trimmed, updatedAt: now, localRevision: l.localRevision + 1 }
+            : l,
+        ),
+      );
+      await applySyncMetaUpdate((prev) => ({ ...prev, localRevision: prev.localRevision + 1 }));
+    },
+    [applyListsUpdate, applySyncMetaUpdate],
+  );
+
+  const deleteList = useCallback(
+    async (listId: string) => {
+      if (listId === DEFAULT_LIST_ID) {
+        pushToast('Your Personal list cannot be deleted.', 'warning');
+        return;
+      }
+      const currentLists = listsRef.current;
+      if (currentLists.length <= 1) {
+        pushToast('Cannot delete your only remaining list.', 'warning');
+        return;
+      }
+      const target = currentLists.find((l) => l.id === listId);
+      if (!target) return;
+
+      syncEpochRef.current += 1;
+
+      // If owner and connected to Google Drive with a remote file, remove the remote file too
+      if (target.role === 'owner' && target.driveFileId && accessToken && accessToken.expiresAt > Date.now()) {
+        try {
+          await deleteRemoteDbFile(accessToken.token, target.driveFileId);
+        } catch (err) {
+          console.error('Failed to delete remote list file:', err);
+          pushToast(
+            `Deleted “${target.name}” locally, but could not remove its Google Drive file.`,
+            'warning',
+          );
+        }
+      }
+
+      const remainingLists = currentLists.filter((l) => l.id !== listId);
+      await applyListsUpdate(() => remainingLists);
+
+      // Remove all local tasks belonging to the deleted list
+      await enqueueTaskWrite(async () => {
+        const nextTasks = tasksRef.current.filter((t) => (t.listId ?? DEFAULT_LIST_ID) !== listId);
+        tasksRef.current = nextTasks;
+        setTasks(nextTasks);
+        await replaceAllTasks(nextTasks);
+      });
+
+      if (activeListIdRef.current === listId) {
+        const fallbackId = remainingLists[0].id;
+        activeListIdRef.current = fallbackId;
+        const nextSettings: AppSettings = { ...settings, activeListId: fallbackId };
+        setSettings(nextSettings);
+        await saveSettings(nextSettings);
+      }
+
+      pushToast(
+        target.role === 'owner'
+          ? `Deleted list “${target.name}”.`
+          : `Left list “${target.name}”.`,
+        'info',
+      );
+    },
+    [accessToken, applyListsUpdate, enqueueTaskWrite, pushToast, settings],
+  );
+
   // Core Google Drive sync runner (shared by manual sync, refresh login, and auto-sync)
+  // Syncs the active list and gently checks inactive lists in the background for remote updates.
   const performDriveSync = useCallback(
     async (opts?: {
       silent?: boolean;
       allowAuthPrompt?: boolean;
       skipUploadIfUnchanged?: boolean;
+      includeInactive?: boolean;
       overrideToken?: string;
       profilePatch?: Partial<SyncMeta>;
     }) => {
       const silent = opts?.silent ?? false;
       const allowAuthPrompt = opts?.allowAuthPrompt ?? true;
+      const includeInactive = opts?.includeInactive ?? true;
 
       if (!isGoogleSyncConfigured()) {
         if (!silent) {
@@ -778,18 +1429,37 @@ export function useTaskStore() {
       );
 
       try {
+        const hasSharedLists = listsRef.current.some((l) => l.syncMode === 'shared-drive');
+        const requestedScopes = hasSharedLists
+          ? [DRIVE_APPDATA_SCOPE, DRIVE_FILE_SCOPE]
+          : [DRIVE_APPDATA_SCOPE];
+
         let token = opts?.overrideToken ?? accessToken?.token;
+        let tokenScopes = accessToken?.scopes;
         let profilePatch: Partial<SyncMeta> = opts?.profilePatch ?? {};
-        const isExpired = !opts?.overrideToken && (!accessToken || accessToken.expiresAt <= Date.now());
-        if (!token || isExpired) {
+        const isExpired =
+          !opts?.overrideToken && (!accessToken || accessToken.expiresAt <= Date.now());
+        const missingFileScope =
+          !opts?.overrideToken && hasSharedLists && !hasScope(tokenScopes, DRIVE_FILE_SCOPE);
+
+        if (!token || isExpired || (missingFileScope && allowAuthPrompt)) {
           if (!allowAuthPrompt) {
             return;
           }
           const metaBeforeAuth = syncMetaRef.current;
-          const res = await requestGoogleAccessToken('', metaBeforeAuth.connectedEmail);
+          const res = await requestGoogleAccessToken(
+            '',
+            metaBeforeAuth.connectedEmail,
+            requestedScopes,
+          );
           profilePatch = await verifyAndBindDriveAccount(res.accessToken, metaBeforeAuth);
           token = res.accessToken;
-          const nextSession = { token: res.accessToken, expiresAt: res.expiresAt };
+          tokenScopes = res.scopes;
+          const nextSession = {
+            token: res.accessToken,
+            expiresAt: res.expiresAt,
+            scopes: res.scopes,
+          };
           setAccessToken(nextSession);
           void saveDriveSession(nextSession);
           setNowMs(Date.now());
@@ -798,59 +1468,236 @@ export function useTaskStore() {
           profilePatch = await verifyAndBindDriveAccount(token, syncMetaRef.current);
         }
 
-        // Capture latest local state & revision right before the network roundtrip
         const epochAtStart = syncEpochRef.current;
-        const metaAtStart = syncMetaRef.current;
-        const revisionAtStart = metaAtStart.localRevision;
-        const localTasksAtStart = tasksRef.current;
-        const hasPendingLocalAtStart = metaAtStart.localRevision > metaAtStart.lastSyncedRevision;
+        const metaRevisionAtStart = syncMetaRef.current.localRevision;
 
-        const outcome = await syncWithGoogleDrive(token, localTasksAtStart, metaAtStart, {
-          skipUploadIfUnchanged: Boolean(opts?.skipUploadIfUnchanged && !hasPendingLocalAtStart),
-        });
-
-        // Abort committing if the user disconnected, wiped, or imported a backup mid-sync
-        if (syncEpochRef.current !== epochAtStart) {
-          return;
-        }
-
-        let extraCyclesBroken = 0;
-        let extraOrphansPromoted = 0;
-        let extraConflictsResolved = 0;
-
-        if (outcome.direction !== 'unchanged') {
-          await enqueueTaskWrite(async () => {
+        // Discover any segregated list-*.json files created on another device in appDataFolder
+        if (includeInactive) {
+          try {
+            const remoteFiles = await listRemoteAppDataFiles(token);
             if (syncEpochRef.current !== epochAtStart) return;
-            // Re-merge against the latest local tasks so any task created, edited, archived,
-            // or deleted while the sync was in flight is preserved rather than overwritten.
-            const reconciled = reconcileInFlightSync(tasksRef.current, outcome.tasks);
-            extraCyclesBroken = reconciled.cyclesBroken;
-            extraOrphansPromoted = reconciled.orphansPromoted;
-            extraConflictsResolved = reconciled.conflictsResolved;
-            tasksRef.current = reconciled.merged;
-            setTasks(reconciled.merged);
-            await replaceAllTasks(reconciled.merged);
-          });
+            const knownIds = new Set(listsRef.current.map((l) => l.id));
+            const knownFileIds = new Set(
+              listsRef.current.map((l) => l.driveFileId).filter(Boolean) as string[],
+            );
+            const discovered: TaskList[] = [];
+            for (const f of remoteFiles) {
+              const match = /^list-(.+)\.json$/.exec(f.name);
+              if (!match) continue;
+              const remoteListId = match[1];
+              if (knownIds.has(remoteListId) || knownFileIds.has(f.id)) continue;
+              const now = Date.now();
+              discovered.push({
+                id: remoteListId,
+                name: 'Synced List',
+                createdAt: now,
+                updatedAt: now,
+                role: 'owner',
+                syncMode: 'personal-drive',
+                driveFileId: f.id,
+                driveEtag: null,
+                lastSyncedAt: null,
+                localRevision: 0,
+                lastSyncedRevision: 0,
+                hasUnreadUpdates: false,
+              });
+            }
+            if (discovered.length > 0) {
+              await applyListsUpdate((prev) => [...prev, ...discovered]);
+            }
+          } catch {
+            // Non-fatal: active list sync still proceeds
+          }
         }
 
-        if (syncEpochRef.current !== epochAtStart) {
-          return;
+        const currentActiveId = activeListIdRef.current;
+        const listsSnapshot = [...listsRef.current];
+        const orderedLists = [
+          ...listsSnapshot.filter((l) => l.id === currentActiveId),
+          ...(includeInactive ? listsSnapshot.filter((l) => l.id !== currentActiveId) : []),
+        ];
+
+        let totalCyclesBroken = 0;
+        let totalOrphansPromoted = 0;
+        let totalConflictsResolved = 0;
+        let primaryDirection: 'created' | 'merged' | 'pushed' | 'unchanged' = 'unchanged';
+
+        for (const list of orderedLists) {
+          if (syncEpochRef.current !== epochAtStart) return;
+          const isActive = list.id === activeListIdRef.current;
+          const isSharedDrive = list.syncMode === 'shared-drive';
+
+          // Skip shared-drive lists if the current token does not yet include drive.file
+          if (isSharedDrive && !hasScope(tokenScopes, DRIVE_FILE_SCOPE)) {
+            continue;
+          }
+
+          const listRevisionAtStart = list.localRevision;
+          const hasPendingForList = list.localRevision > list.lastSyncedRevision;
+          const localTasksForList = tasksRef.current.filter(
+            (t) => (t.listId ?? DEFAULT_LIST_ID) === list.id,
+          );
+
+          // Skip creating remote files for empty inactive lists until they have content or are active
+          if (!list.driveFileId && !isActive && localTasksForList.length === 0 && !hasPendingForList) {
+            continue;
+          }
+
+          // For shared Drive lists, refresh live permissions & read-only capability
+          let liveRole = list.role;
+          let liveCollaborators = list.collaborators;
+          if (isSharedDrive && list.driveFileId) {
+            try {
+              const access = await fetchDriveFileAccess(
+                token,
+                list.driveFileId,
+                syncMetaRef.current.connectedEmail,
+              );
+              liveRole = access.myRole;
+              liveCollaborators = access.collaborators;
+            } catch (err) {
+              if (err instanceof DriveAccessRevokedError) {
+                // GDPR clean revocation: remove inaccessible shared list & its local copy
+                const remaining = listsRef.current.filter((l) => l.id !== list.id);
+                if (remaining.length > 0) {
+                  await applyListsUpdate(() => remaining);
+                  await enqueueTaskWrite(async () => {
+                    const pruned = tasksRef.current.filter(
+                      (t) => (t.listId ?? DEFAULT_LIST_ID) !== list.id,
+                    );
+                    tasksRef.current = pruned;
+                    setTasks(pruned);
+                    await replaceAllTasks(pruned);
+                  });
+                  if (activeListIdRef.current === list.id) {
+                    activeListIdRef.current = remaining[0].id;
+                    const nextSettings = { ...settings, activeListId: remaining[0].id };
+                    setSettings(nextSettings);
+                    await saveSettings(nextSettings);
+                  }
+                  pushToast(
+                    `Removed “${list.name}” — you no longer have access to this shared Google Drive file.`,
+                    'warning',
+                    { durationMs: 7000 },
+                  );
+                }
+                continue;
+              }
+              throw err;
+            }
+          }
+
+          const outcome = await syncWithGoogleDrive(
+            token,
+            localTasksForList,
+            { driveFileId: list.driveFileId, driveEtag: list.driveEtag },
+            {
+              skipUploadIfUnchanged: isActive
+                ? Boolean(opts?.skipUploadIfUnchanged && !hasPendingForList)
+                : !hasPendingForList,
+              filename: isSharedDrive
+                ? buildSharedDriveFilename(list.name)
+                : getDriveFilenameForList(list.id),
+              listId: list.id,
+              listName: list.name,
+              readOnly: liveRole === 'reader',
+              space: isSharedDrive ? 'drive' : 'appDataFolder',
+            },
+          );
+
+          if (syncEpochRef.current !== epochAtStart) return;
+          if (isActive) {
+            primaryDirection = outcome.direction;
+          }
+
+          // Advance monotonic timestamp floor from remote tasks to resist collaborator clock skew
+          for (const t of outcome.tasks) {
+            if (t.updatedAt > maxSeenTimestampRef.current) {
+              maxSeenTimestampRef.current = t.updatedAt;
+            }
+          }
+
+          let extraCyclesBroken = 0;
+          let extraOrphansPromoted = 0;
+          let extraConflictsResolved = 0;
+
+          if (outcome.direction !== 'unchanged') {
+            await enqueueTaskWrite(async () => {
+              if (syncEpochRef.current !== epochAtStart) return;
+              const latestLocalForList = tasksRef.current.filter(
+                (t) => (t.listId ?? DEFAULT_LIST_ID) === list.id,
+              );
+              const stampedOutcome = outcome.tasks.map((t) => ({ ...t, listId: list.id }));
+              const reconciled =
+                liveRole === 'reader'
+                  ? {
+                      merged: stampedOutcome,
+                      cyclesBroken: 0,
+                      orphansPromoted: 0,
+                      conflictsResolved: 0,
+                    }
+                  : reconcileInFlightSync(latestLocalForList, stampedOutcome);
+              extraCyclesBroken = reconciled.cyclesBroken;
+              extraOrphansPromoted = reconciled.orphansPromoted;
+              extraConflictsResolved = reconciled.conflictsResolved;
+
+              const otherListTasks = tasksRef.current.filter(
+                (t) => (t.listId ?? DEFAULT_LIST_ID) !== list.id,
+              );
+              const mergedAll = [...otherListTasks, ...reconciled.merged];
+              tasksRef.current = mergedAll;
+              setTasks(mergedAll);
+              await replaceAllTasks(mergedAll);
+            });
+          }
+
+          if (syncEpochRef.current !== epochAtStart) return;
+
+          const markUnread = list.id !== activeListIdRef.current && outcome.remoteChanged;
+          await applyListsUpdate((prev) =>
+            prev.map((l) => {
+              if (l.id !== list.id) return l;
+              return {
+                ...l,
+                name: outcome.remoteListName && !hasPendingForList ? outcome.remoteListName : l.name,
+                role: liveRole,
+                collaborators: liveCollaborators,
+                sharedWith: liveCollaborators
+                  ? liveCollaborators.filter((c) => c.role !== 'owner').map((c) => c.email)
+                  : l.sharedWith,
+                driveFileId: outcome.metaPatch.driveFileId ?? l.driveFileId,
+                driveEtag:
+                  outcome.metaPatch.driveEtag !== undefined
+                    ? outcome.metaPatch.driveEtag
+                    : l.driveEtag,
+                lastSyncedAt: outcome.metaPatch.lastSyncedAt ?? Date.now(),
+                lastSyncedRevision: Math.max(l.lastSyncedRevision, listRevisionAtStart),
+                hasUnreadUpdates:
+                  l.id === activeListIdRef.current
+                    ? false
+                    : l.hasUnreadUpdates || markUnread,
+              };
+            }),
+          );
+
+          totalCyclesBroken += outcome.cyclesBroken + extraCyclesBroken;
+          totalOrphansPromoted += outcome.orphansPromoted + extraOrphansPromoted;
+          totalConflictsResolved += outcome.conflictsResolved + extraConflictsResolved;
         }
 
-        // Functional update preserves any localRevision increments made during the in-flight sync,
-        // ensuring hasUnsyncedChanges stays true so auto-sync pushes those edits right away.
+        if (syncEpochRef.current !== epochAtStart) return;
+
+        const defaultList = listsRef.current.find((l) => l.id === DEFAULT_LIST_ID);
         await applySyncMetaUpdate((prev) => ({
           ...prev,
           ...profilePatch,
-          ...outcome.metaPatch,
+          driveFileId: defaultList?.driveFileId ?? prev.driveFileId,
+          driveEtag: defaultList?.driveEtag ?? prev.driveEtag,
+          lastSyncedAt: Date.now(),
           lastError: null,
           lastErrorKind: null,
-          lastSyncedRevision: Math.max(prev.lastSyncedRevision, revisionAtStart),
+          lastSyncedRevision: Math.max(prev.lastSyncedRevision, metaRevisionAtStart),
         }));
-
-        const totalCyclesBroken = outcome.cyclesBroken + extraCyclesBroken;
-        const totalOrphansPromoted = outcome.orphansPromoted + extraOrphansPromoted;
-        const totalConflictsResolved = outcome.conflictsResolved + extraConflictsResolved;
 
         const notices: string[] = [];
         if (totalCyclesBroken > 0) {
@@ -868,7 +1715,7 @@ export function useTaskStore() {
           pushToast(`Synced (${notices.join(', ')}).`, 'warning');
         } else if (!silent) {
           pushToast(
-            outcome.direction === 'created'
+            primaryDirection === 'created'
               ? 'Created backup in Google Drive app folder.'
               : 'Synced with Google Drive.',
             'success',
@@ -878,7 +1725,7 @@ export function useTaskStore() {
         trackEvent({
           name: 'drive_sync_completed',
           props: {
-            direction: outcome.direction,
+            direction: primaryDirection,
             conflict_resolved: totalConflictsResolved > 0,
             cycles_broken: totalCyclesBroken,
           },
@@ -895,7 +1742,6 @@ export function useTaskStore() {
           lastError: message,
           lastErrorKind: networkErr ? 'network' : 'other',
         }));
-        // Always surface non-network errors via toast so the user notices backup failures
         if (!networkErr || !silent) {
           pushToast(message, networkErr ? 'warning' : 'error');
         }
@@ -904,7 +1750,14 @@ export function useTaskStore() {
         setIsSyncing(false);
       }
     },
-    [accessToken, applySyncMetaUpdate, enqueueTaskWrite, pushToast, verifyAndBindDriveAccount],
+    [
+      accessToken,
+      applyListsUpdate,
+      applySyncMetaUpdate,
+      enqueueTaskWrite,
+      pushToast,
+      verifyAndBindDriveAccount,
+    ],
   );
 
   const runDriveSync = useCallback(async () => {
@@ -917,9 +1770,17 @@ export function useTaskStore() {
       return;
     }
     try {
-      const res = await requestGoogleAccessToken('', syncMeta.connectedEmail);
-      const profilePatch = await verifyAndBindDriveAccount(res.accessToken, syncMeta);
-      const nextSession = { token: res.accessToken, expiresAt: res.expiresAt };
+      const hasSharedLists = listsRef.current.some((l) => l.syncMode === 'shared-drive');
+      const scopes = hasSharedLists
+        ? [DRIVE_APPDATA_SCOPE, DRIVE_FILE_SCOPE]
+        : [DRIVE_APPDATA_SCOPE];
+      const res = await requestGoogleAccessToken('', syncMetaRef.current.connectedEmail, scopes);
+      const profilePatch = await verifyAndBindDriveAccount(res.accessToken, syncMetaRef.current);
+      const nextSession = {
+        token: res.accessToken,
+        expiresAt: res.expiresAt,
+        scopes: res.scopes,
+      };
       setAccessToken(nextSession);
       await saveDriveSession(nextSession);
       setNowMs(Date.now());
@@ -943,9 +1804,21 @@ export function useTaskStore() {
       return;
     }
     try {
-      const res = await requestGoogleAccessToken('consent', syncMeta.connectedEmail);
-      const profilePatch = await verifyAndBindDriveAccount(res.accessToken, syncMeta);
-      const nextSession = { token: res.accessToken, expiresAt: res.expiresAt };
+      const hasSharedLists = listsRef.current.some((l) => l.syncMode === 'shared-drive');
+      const scopes = hasSharedLists
+        ? [DRIVE_APPDATA_SCOPE, DRIVE_FILE_SCOPE]
+        : [DRIVE_APPDATA_SCOPE];
+      const res = await requestGoogleAccessToken(
+        'consent',
+        syncMetaRef.current.connectedEmail,
+        scopes,
+      );
+      const profilePatch = await verifyAndBindDriveAccount(res.accessToken, syncMetaRef.current);
+      const nextSession = {
+        token: res.accessToken,
+        expiresAt: res.expiresAt,
+        scopes: res.scopes,
+      };
       setAccessToken(nextSession);
       await saveDriveSession(nextSession);
       setNowMs(Date.now());
@@ -970,9 +1843,17 @@ export function useTaskStore() {
       setAccessToken(null);
     }
     await saveDriveSession(null);
+    await applyListsUpdate((prev) =>
+      prev.map((l) => ({
+        ...l,
+        driveFileId: null,
+        driveEtag: null,
+        hasUnreadUpdates: false,
+      })),
+    );
     await applySyncMetaUpdate(() => ({ ...DEFAULT_SYNC_META }));
     pushToast('Disconnected Google Drive. Local tasks remain intact.', 'info');
-  }, [accessToken, applySyncMetaUpdate, pushToast]);
+  }, [accessToken, applyListsUpdate, applySyncMetaUpdate, pushToast]);
 
   // Auto-sync 1: Debounced push (~4s) after local edits while session is active
   // Waits until any in-flight sync finishes so edits made during sync are pushed right after.
@@ -1053,7 +1934,15 @@ export function useTaskStore() {
 
   const deleteDriveBackup = useCallback(async () => {
     if (!isGoogleSyncConfigured()) return;
-    if (!syncMeta.driveFileId) {
+    const remoteFileIds = Array.from(
+      new Set(
+        [
+          syncMetaRef.current.driveFileId,
+          ...listsRef.current.filter((l) => l.role === 'owner').map((l) => l.driveFileId),
+        ].filter(Boolean) as string[],
+      ),
+    );
+    if (remoteFileIds.length === 0) {
       pushToast('No linked Google Drive backup found.', 'info');
       return;
     }
@@ -1066,16 +1955,26 @@ export function useTaskStore() {
     try {
       let token = accessToken?.token;
       if (!token || !accessToken || accessToken.expiresAt <= Date.now()) {
-        const res = await requestGoogleAccessToken('', syncMeta.connectedEmail);
-        await verifyAndBindDriveAccount(res.accessToken, syncMeta);
+        const res = await requestGoogleAccessToken('', syncMetaRef.current.connectedEmail);
+        await verifyAndBindDriveAccount(res.accessToken, syncMetaRef.current);
         token = res.accessToken;
       }
-      await deleteRemoteDbFile(token, syncMeta.driveFileId);
-      // Disconnect & revoke token so auto-sync does not immediately re-create db.json
+      for (const fileId of remoteFileIds) {
+        await deleteRemoteDbFile(token, fileId);
+      }
+      // Disconnect & revoke token so auto-sync does not immediately re-create files
       syncEpochRef.current += 1;
       revokeGoogleAccessToken(token);
       setAccessToken(null);
       await saveDriveSession(null);
+      await applyListsUpdate((prev) =>
+        prev.map((l) => ({
+          ...l,
+          driveFileId: null,
+          driveEtag: null,
+          hasUnreadUpdates: false,
+        })),
+      );
       await applySyncMetaUpdate(() => ({ ...DEFAULT_SYNC_META }));
       pushToast('Deleted Google Drive backup and disconnected Drive.', 'success');
     } catch (err) {
@@ -1084,14 +1983,20 @@ export function useTaskStore() {
       syncInFlightRef.current = false;
       setIsSyncing(false);
     }
-  }, [accessToken, applySyncMetaUpdate, pushToast, syncMeta, verifyAndBindDriveAccount]);
+  }, [accessToken, applyListsUpdate, applySyncMetaUpdate, pushToast, verifyAndBindDriveAccount]);
 
-  // Local JSON Backup & Restore
+  // Local JSON Backup & Restore (scoped to active list)
   const exportSnapshotJson = useCallback((): string => {
+    const currentListId = activeListIdRef.current;
+    const currentList = listsRef.current.find((l) => l.id === currentListId);
     const snapshot: DbSnapshot = {
       version: 1,
+      listId: currentListId,
+      listName: currentList?.name,
       exportedAt: Date.now(),
-      tasks: tasksRef.current.filter((t) => t.deletedAt === null),
+      tasks: tasksRef.current.filter(
+        (t) => (t.listId ?? DEFAULT_LIST_ID) === currentListId && t.deletedAt === null,
+      ),
     };
     return JSON.stringify(snapshot, null, 2);
   }, []);
@@ -1099,12 +2004,18 @@ export function useTaskStore() {
   const importSnapshotJson = useCallback(
     async (rawJson: string) => {
       const { snapshot, cyclesBroken, orphansPromoted } = parseAndValidateSnapshotJson(rawJson);
+      const targetListId = activeListIdRef.current;
+      const stamped = snapshot.tasks.map((t) => ({ ...t, listId: targetListId }));
       syncEpochRef.current += 1;
-      applyTasksUpdate(() => snapshot.tasks);
-      await enqueueTaskWrite(() => replaceAllTasks(snapshot.tasks));
-      await bumpLocalRevision();
+      const nextAll = [
+        ...tasksRef.current.filter((t) => (t.listId ?? DEFAULT_LIST_ID) !== targetListId),
+        ...stamped,
+      ];
+      applyTasksUpdate(() => nextAll);
+      await enqueueTaskWrite(() => replaceAllTasks(nextAll));
+      await bumpLocalRevision(targetListId);
 
-      const liveCount = snapshot.tasks.filter((t) => !t.deletedAt).length;
+      const liveCount = stamped.filter((t) => !t.deletedAt).length;
       const notices: string[] = [];
       if (cyclesBroken > 0) {
         notices.push(`broke ${cyclesBroken} cycle${cyclesBroken === 1 ? '' : 's'}`);
@@ -1123,49 +2034,76 @@ export function useTaskStore() {
   );
 
   const loadSampleData = useCallback(async () => {
-    const sample = createSampleTasks();
+    const targetListId = activeListIdRef.current;
+    const sample = createSampleTasks().map((t) => ({ ...t, listId: targetListId }));
     syncEpochRef.current += 1;
-    let nextTasks: Task[];
-    if (syncMetaRef.current.driveFileId) {
+    const otherTasks = tasksRef.current.filter((t) => (t.listId ?? DEFAULT_LIST_ID) !== targetListId);
+    const currentTasks = tasksRef.current.filter(
+      (t) => (t.listId ?? DEFAULT_LIST_ID) === targetListId,
+    );
+    const targetList = listsRef.current.find((l) => l.id === targetListId);
+    let nextForList: Task[];
+    if (targetList?.driveFileId || syncMetaRef.current.driveFileId) {
       const now = Date.now();
-      const tombstones = tasksRef.current.map((t) =>
+      const tombstones = currentTasks.map((t) =>
         t.deletedAt === null ? toScrubbedTombstone(t, now) : t,
       );
-      nextTasks = [...tombstones, ...sample];
+      nextForList = [...tombstones, ...sample];
     } else {
-      nextTasks = sample;
+      nextForList = sample;
     }
-    applyTasksUpdate(() => nextTasks);
-    await enqueueTaskWrite(() => replaceAllTasks(nextTasks));
+    const nextAll = [...otherTasks, ...nextForList];
+    applyTasksUpdate(() => nextAll);
+    await enqueueTaskWrite(() => replaceAllTasks(nextAll));
     setCollapsedIds(new Set());
-    await bumpLocalRevision();
+    await bumpLocalRevision(targetListId);
     pushToast('Loaded sample task tree.', 'info');
   }, [applyTasksUpdate, bumpLocalRevision, enqueueTaskWrite, pushToast]);
 
   const wipeAllTasks = useCallback(async () => {
+    const targetListId = activeListIdRef.current;
     syncEpochRef.current += 1;
-    if (syncMetaRef.current.driveFileId) {
+    const otherTasks = tasksRef.current.filter((t) => (t.listId ?? DEFAULT_LIST_ID) !== targetListId);
+    const currentTasks = tasksRef.current.filter(
+      (t) => (t.listId ?? DEFAULT_LIST_ID) === targetListId,
+    );
+    const targetList = listsRef.current.find((l) => l.id === targetListId);
+    if (targetList?.driveFileId || syncMetaRef.current.driveFileId) {
       const now = Date.now();
-      const tombstones = tasksRef.current.map((t) =>
+      const tombstones = currentTasks.map((t) =>
         t.deletedAt === null ? toScrubbedTombstone(t, now) : t,
       );
-      applyTasksUpdate(() => tombstones);
-      await enqueueTaskWrite(() => replaceAllTasks(tombstones));
+      const nextAll = [...otherTasks, ...tombstones];
+      applyTasksUpdate(() => nextAll);
+      await enqueueTaskWrite(() => replaceAllTasks(nextAll));
       setCollapsedIds(new Set());
-      await bumpLocalRevision();
-      pushToast('Cleared all tasks (sync to propagate deletion to Google Drive).', 'info');
-    } else {
+      await bumpLocalRevision(targetListId);
+      pushToast('Cleared all tasks in this list (sync to propagate deletion to Google Drive).', 'info');
+    } else if (otherTasks.length === 0) {
       applyTasksUpdate(() => []);
       await enqueueTaskWrite(() => clearAllTasks());
       setCollapsedIds(new Set());
-      await bumpLocalRevision();
+      await bumpLocalRevision(targetListId);
       pushToast('Cleared all local tasks.', 'info');
+    } else {
+      applyTasksUpdate(() => otherTasks);
+      await enqueueTaskWrite(() => replaceAllTasks(otherTasks));
+      setCollapsedIds(new Set());
+      await bumpLocalRevision(targetListId);
+      pushToast('Cleared all tasks in this list.', 'info');
     }
   }, [applyTasksUpdate, bumpLocalRevision, enqueueTaskWrite, pushToast]);
 
   return {
     loaded,
-    tasks,
+    tasks: activeListTasks,
+    allTasks: tasks,
+    lists,
+    activeListId,
+    activeList,
+    isActiveListReadOnly,
+    listTaskCounts,
+    hasAnyUnreadListUpdates,
     activeTasks,
     archivedTasks,
     liveMap,
@@ -1182,11 +2120,19 @@ export function useTaskStore() {
     isSyncing,
     isDriveConnected,
     isDriveConfigured: isGoogleSyncConfigured(),
+    isPickerConfigured: isGooglePickerConfigured(),
     collapsedIds,
     searchQuery,
     setSearchQuery,
     toasts,
     dismissToast,
+    selectList,
+    createList,
+    renameList,
+    deleteList,
+    shareListWithEmail,
+    removeListCollaborator,
+    joinSharedList,
     createTask,
     updateTask,
     toggleTaskCompleted,

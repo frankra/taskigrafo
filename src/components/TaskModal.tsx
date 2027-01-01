@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { Trash2, X } from 'lucide-react';
+import { Trash2, User, X } from 'lucide-react';
 import { getValidParentOptions, PRIORITY_LABELS } from '../lib/tree';
-import type { Priority, Task } from '../types/task';
+import type { ListCollaborator, Priority, Task } from '../types/task';
 
 interface TaskModalProps {
   isOpen: boolean;
@@ -9,6 +9,8 @@ interface TaskModalProps {
   initialTask: Task | null;
   defaultParentId: string | null;
   tasks: Task[];
+  collaborators?: ListCollaborator[];
+  readOnly?: boolean;
   onClose: () => void;
   onSave: (data: {
     title: string;
@@ -16,6 +18,7 @@ interface TaskModalProps {
     priority: Priority;
     dueDate: string | null;
     parentId: string | null;
+    assigneeEmail: string | null;
   }) => void;
   onRequestDelete?: (task: Task) => void;
 }
@@ -55,6 +58,8 @@ export function TaskModal({
   initialTask,
   defaultParentId,
   tasks,
+  collaborators = [],
+  readOnly = false,
   onClose,
   onSave,
   onRequestDelete,
@@ -64,6 +69,7 @@ export function TaskModal({
   const [priority, setPriority] = useState<Priority>('none');
   const [dueDate, setDueDate] = useState<string>('');
   const [parentId, setParentId] = useState<string | null>(null);
+  const [assigneeEmail, setAssigneeEmail] = useState<string>('');
   const titleRef = useRef<HTMLInputElement>(null);
 
   useEffect(() => {
@@ -74,12 +80,14 @@ export function TaskModal({
       setPriority(initialTask.priority);
       setDueDate(initialTask.dueDate ?? '');
       setParentId(initialTask.parentId);
+      setAssigneeEmail(initialTask.assigneeEmail ?? '');
     } else {
       setTitle('');
       setNotes('');
       setPriority('none');
       setDueDate('');
       setParentId(defaultParentId);
+      setAssigneeEmail('');
     }
     window.setTimeout(() => titleRef.current?.focus(), 20);
   }, [isOpen, mode, initialTask, defaultParentId]);
@@ -102,13 +110,14 @@ export function TaskModal({
 
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
-    if (!title.trim()) return;
+    if (readOnly || !title.trim()) return;
     onSave({
       title: title.trim(),
       notes,
       priority,
       dueDate: dueDate.trim() || null,
       parentId,
+      assigneeEmail: assigneeEmail.trim() || null,
     });
     onClose();
   };
@@ -128,7 +137,13 @@ export function TaskModal({
       >
         <div className="flex items-center justify-between border-b border-slate-100 px-5 py-3.5 dark:border-slate-800">
           <h2 id="task-modal-title" className="text-sm font-semibold text-slate-900 dark:text-slate-100">
-            {mode === 'edit' ? 'Edit Task' : parentId ? 'New Subtask' : 'New Root Task'}
+            {readOnly
+              ? 'Task Details (View Only)'
+              : mode === 'edit'
+                ? 'Edit Task'
+                : parentId
+                  ? 'New Subtask'
+                  : 'New Root Task'}
           </h2>
           <button
             type="button"
@@ -255,8 +270,35 @@ export function TaskModal({
             </div>
           </div>
 
+          {/* Optional Assignee (shown on shared lists with collaborators) */}
+          {collaborators.length > 0 && (
+            <div>
+              <label
+                htmlFor="task-assignee"
+                className="mb-1 flex items-center gap-1.5 text-xs font-medium text-slate-700 dark:text-slate-300"
+              >
+                <User className="h-3.5 w-3.5 text-slate-400" />
+                Assignee
+              </label>
+              <select
+                id="task-assignee"
+                disabled={readOnly}
+                value={assigneeEmail}
+                onChange={(e) => setAssigneeEmail(e.target.value)}
+                className="w-full rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs text-slate-900 focus:border-indigo-500 focus:ring-2 focus:ring-indigo-100 focus:outline-none disabled:opacity-60 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100 dark:focus:ring-indigo-900/40"
+              >
+                <option value="">Unassigned</option>
+                {collaborators.map((c) => (
+                  <option key={c.email} value={c.email}>
+                    {c.name ? `${c.name} (${c.email})` : c.email}
+                  </option>
+                ))}
+              </select>
+            </div>
+          )}
+
           <div className="flex items-center justify-between border-t border-slate-100 pt-3 dark:border-slate-800">
-            {mode === 'edit' && initialTask && onRequestDelete ? (
+            {!readOnly && mode === 'edit' && initialTask && onRequestDelete ? (
               <button
                 type="button"
                 onClick={() => {
@@ -278,15 +320,17 @@ export function TaskModal({
                 onClick={onClose}
                 className="rounded-lg border border-slate-200 px-3 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:text-slate-300 dark:hover:bg-slate-800 cursor-pointer"
               >
-                Cancel
+                {readOnly ? 'Close' : 'Cancel'}
               </button>
-              <button
-                type="submit"
-                disabled={!title.trim()}
-                className="rounded-lg bg-slate-900 px-4 py-1.5 text-xs font-medium text-white transition-colors hover:bg-slate-800 disabled:opacity-40 dark:bg-indigo-600 dark:hover:bg-indigo-500 cursor-pointer"
-              >
-                {mode === 'edit' ? 'Save Changes' : 'Create Task'}
-              </button>
+              {!readOnly && (
+                <button
+                  type="submit"
+                  disabled={!title.trim()}
+                  className="rounded-lg bg-slate-900 px-4 py-1.5 text-xs font-medium text-white transition-colors hover:bg-slate-800 disabled:opacity-40 dark:bg-indigo-600 dark:hover:bg-indigo-500 cursor-pointer"
+                >
+                  {mode === 'edit' ? 'Save Changes' : 'Create Task'}
+                </button>
+              )}
             </div>
           </div>
         </form>

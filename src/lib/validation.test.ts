@@ -106,4 +106,30 @@ describe('validation', () => {
       }),
     ).toThrow(/archivedAt/i);
   });
+
+  it('preserves listId and listName metadata on snapshots and tasks', () => {
+    const res = validateSnapshotObject({
+      version: 1,
+      listId: 'work-123',
+      listName: 'Work Sprint',
+      exportedAt: 5000,
+      tasks: [makeTask({ id: 't1', listId: 'work-123' })],
+    });
+    expect(res.snapshot.listId).toBe('work-123');
+    expect(res.snapshot.listName).toBe('Work Sprint');
+    expect(res.snapshot.tasks[0].listId).toBe('work-123');
+  });
+
+  it('validates and normalizes assigneeEmail on tasks', () => {
+    const res = validateSnapshotObject({
+      tasks: [makeTask({ id: 't1', assigneeEmail: '  Alice@Example.com  ' })],
+    });
+    expect(res.snapshot.tasks[0].assigneeEmail).toBe('alice@example.com');
+
+    expect(() =>
+      validateSnapshotObject({
+        tasks: [{ ...makeTask(), assigneeEmail: 42 as unknown as string }],
+      }),
+    ).toThrow(/assigneeEmail/i);
+  });
 });

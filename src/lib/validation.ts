@@ -43,6 +43,14 @@ function sanitizeTask(raw: unknown, index: number): Task {
     throw new Error(`Invalid task at index ${index}: "id" must be a non-empty string (max ${MAX_ID_LENGTH} chars).`);
   }
 
+  let listId: string | undefined;
+  if (raw.listId !== undefined && raw.listId !== null) {
+    if (typeof raw.listId !== 'string' || raw.listId.trim().length === 0 || raw.listId.length > MAX_ID_LENGTH) {
+      throw new Error(`Invalid task "${raw.id}": "listId" must be a non-empty string if provided.`);
+    }
+    listId = raw.listId.trim();
+  }
+
   let parentId: string | null = null;
   if (raw.parentId !== undefined && raw.parentId !== null) {
     if (typeof raw.parentId !== 'string' || raw.parentId.length === 0 || raw.parentId.length > MAX_ID_LENGTH) {
@@ -81,6 +89,15 @@ function sanitizeTask(raw: unknown, index: number): Task {
   }
   const dueDate = typeof raw.dueDate === 'string' && raw.dueDate.length > 0 ? raw.dueDate : null;
 
+  let assigneeEmail: string | null = null;
+  if (raw.assigneeEmail !== undefined && raw.assigneeEmail !== null) {
+    if (typeof raw.assigneeEmail !== 'string' || raw.assigneeEmail.length > 254) {
+      throw new Error(`Invalid task "${raw.id}": "assigneeEmail" must be a string or null.`);
+    }
+    const trimmedEmail = raw.assigneeEmail.trim().toLowerCase();
+    assigneeEmail = trimmedEmail.length > 0 ? trimmedEmail : null;
+  }
+
   if (typeof raw.createdAt !== 'number' || !Number.isFinite(raw.createdAt)) {
     throw new Error(`Invalid task "${raw.id}": "createdAt" must be a finite number.`);
   }
@@ -118,12 +135,14 @@ function sanitizeTask(raw: unknown, index: number): Task {
 
   return {
     id: raw.id,
+    ...(listId ? { listId } : {}),
     parentId,
     title,
     notes,
     completed: raw.completed,
     priority,
     dueDate,
+    ...(assigneeEmail !== null ? { assigneeEmail } : {}),
     createdAt: raw.createdAt,
     updatedAt: raw.updatedAt,
     completedAt,
@@ -158,9 +177,20 @@ export function validateSnapshotObject(raw: unknown): ValidatedSnapshotResult {
   const deduped = Array.from(byId.values());
   const repaired = mergeTaskSets(deduped, []);
 
+  const listId =
+    typeof raw.listId === 'string' && raw.listId.trim().length > 0 && raw.listId.length <= MAX_ID_LENGTH
+      ? raw.listId.trim()
+      : undefined;
+  const listName =
+    typeof raw.listName === 'string' && raw.listName.trim().length > 0
+      ? raw.listName.trim().slice(0, 100)
+      : undefined;
+
   return {
     snapshot: {
       version: 1,
+      ...(listId ? { listId } : {}),
+      ...(listName ? { listName } : {}),
       exportedAt:
         typeof raw.exportedAt === 'number' && Number.isFinite(raw.exportedAt)
           ? raw.exportedAt

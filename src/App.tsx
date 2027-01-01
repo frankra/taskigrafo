@@ -1,15 +1,16 @@
 import { useMemo, useState } from 'react';
-import { Plus, X } from 'lucide-react';
+import { Eye, Plus, X } from 'lucide-react';
 import { DeleteModal } from './components/DeleteModal';
 import { GraphView } from './components/GraphView';
 import { Header } from './components/Header';
+import { ListModal } from './components/ListModal';
 import { ListView } from './components/ListView';
 import { SettingsModal } from './components/SettingsModal';
 import { SyncSessionModal } from './components/SyncSessionModal';
 import { TaskModal } from './components/TaskModal';
 import { useTaskStore } from './hooks/useTaskStore';
 import { getSubtreeStats, getVisibleTaskIdsForSearch } from './lib/tree';
-import type { DeleteSubtreeStrategy, Priority, Task } from './types/task';
+import type { DeleteSubtreeStrategy, Priority, Task, TaskList } from './types/task';
 
 export function App() {
   const store = useTaskStore();
@@ -24,6 +25,11 @@ export function App() {
   const [deleteTarget, setDeleteTarget] = useState<Task | null>(null);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [syncSessionOpen, setSyncSessionOpen] = useState(false);
+  const [listModal, setListModal] = useState<{
+    open: boolean;
+    mode: 'create' | 'edit';
+    list: TaskList | null;
+  }>({ open: false, mode: 'create', list: null });
 
   const visibleActiveTaskIds = useMemo(
     () => getVisibleTaskIdsForSearch(store.activeTasks, store.searchQuery),
@@ -54,6 +60,7 @@ export function App() {
     priority: Priority;
     dueDate: string | null;
     parentId: string | null;
+    assigneeEmail: string | null;
   }) => {
     if (taskModal.mode === 'edit' && taskModal.task) {
       void store.updateTask(taskModal.task.id, data);
@@ -106,6 +113,16 @@ export function App() {
   return (
     <div className="flex h-full flex-col overflow-hidden bg-slate-50 dark:bg-slate-950">
       <Header
+        lists={store.lists}
+        activeListId={store.activeListId}
+        listTaskCounts={store.listTaskCounts}
+        hasAnyUnreadListUpdates={store.hasAnyUnreadListUpdates}
+        isDriveConfigured={store.isDriveConfigured}
+        isActiveListReadOnly={store.isActiveListReadOnly}
+        onSelectList={(id) => void store.selectList(id)}
+        onOpenCreateList={() => setListModal({ open: true, mode: 'create', list: null })}
+        onOpenEditList={(list) => setListModal({ open: true, mode: 'edit', list })}
+        onJoinSharedList={() => void store.joinSharedList()}
         viewMode={store.settings.viewMode}
         onViewModeChange={(mode) => void store.setViewMode(mode)}
         searchQuery={store.searchQuery}
@@ -123,13 +140,23 @@ export function App() {
         overdueCount={store.metrics.overdue}
       />
 
+      {store.isActiveListReadOnly && (
+        <div className="flex items-center justify-center gap-1.5 border-b border-amber-200 bg-amber-50/90 px-3 py-1.5 text-[11px] font-medium text-amber-800 dark:border-amber-900/70 dark:bg-amber-950/60 dark:text-amber-300">
+          <Eye className="h-3.5 w-3.5 shrink-0" />
+          <span>View-only shared list — you can browse updates but cannot edit tasks.</span>
+        </div>
+      )}
+
       <main className="relative flex-1 overflow-hidden">
         {store.settings.viewMode === 'graph' ? (
           <GraphView
+            key={store.activeListId}
             childrenMap={store.activeChildrenMap}
             visualStates={store.visualStates}
             visibleTaskIds={visibleActiveTaskIds}
             fabPosition={store.settings.fabPosition}
+            collaborators={store.activeList?.collaborators}
+            readOnly={store.isActiveListReadOnly}
             onToggleComplete={(id) => void store.toggleTaskCompleted(id)}
             onAddSubtask={openCreateModal}
             onEditTask={openEditModal}
@@ -144,6 +171,8 @@ export function App() {
             collapsedIds={store.collapsedIds}
             visibleTaskIds={visibleActiveTaskIds}
             visibleArchivedTaskIds={visibleArchivedTaskIds}
+            collaborators={store.activeList?.collaborators}
+            readOnly={store.isActiveListReadOnly}
             onToggleComplete={(id) => void store.toggleTaskCompleted(id)}
             onArchiveTask={(id) => void store.archiveTask(id)}
             onUnarchiveTask={(id) => void store.unarchiveTask(id)}
@@ -165,6 +194,26 @@ export function App() {
         )}
       </main>
 
+      <ListModal
+        isOpen={listModal.open}
+        mode={listModal.mode}
+        initialList={
+          listModal.list
+            ? (store.lists.find((l) => l.id === listModal.list!.id) ?? listModal.list)
+            : null
+        }
+        canDelete={store.lists.length > 1}
+        isDriveConfigured={store.isDriveConfigured}
+        onClose={() => setListModal((prev) => ({ ...prev, open: false }))}
+        onCreateList={async (input) => {
+          await store.createList(input);
+        }}
+        onRenameList={store.renameList}
+        onDeleteList={store.deleteList}
+        onShareListWithEmail={store.shareListWithEmail}
+        onRemoveCollaborator={store.removeListCollaborator}
+      />
+
       {/* Modals */}
       <TaskModal
         isOpen={taskModal.open}
@@ -172,6 +221,8 @@ export function App() {
         initialTask={taskModal.task}
         defaultParentId={taskModal.defaultParentId}
         tasks={store.tasks}
+        collaborators={store.activeList?.collaborators}
+        readOnly={store.isActiveListReadOnly}
         onClose={() => setTaskModal((prev) => ({ ...prev, open: false }))}
         onSave={handleSaveTaskModal}
         onRequestDelete={handleRequestDelete}
@@ -235,7 +286,7 @@ export function App() {
       />
 
       {/* Mobile Floating Action Button (+) — Graph view only (List view has quick-add bar) */}
-      {store.settings.viewMode === 'graph' && (
+      {store.settings.viewMode === 'graph' && !store.isActiveListReadOnly && (
         <button
           type="button"
           onClick={() => openCreateModal(null)}

@@ -1,8 +1,19 @@
 import { GitFork, ListTree, Plus, Search, Settings, X } from 'lucide-react';
-import type { SyncStatusKind, ViewMode } from '../types/task';
+import type { SyncStatusKind, TaskList, ViewMode } from '../types/task';
+import { ListSwitcher } from './ListSwitcher';
 import { SyncBadge } from './SyncBadge';
 
 interface HeaderProps {
+  lists: TaskList[];
+  activeListId: string;
+  listTaskCounts: Map<string, number>;
+  hasAnyUnreadListUpdates: boolean;
+  isDriveConfigured: boolean;
+  isActiveListReadOnly: boolean;
+  onSelectList: (listId: string) => void;
+  onOpenCreateList: () => void;
+  onOpenEditList: (list: TaskList) => void;
+  onJoinSharedList: () => void;
   viewMode: ViewMode;
   onViewModeChange: (mode: ViewMode) => void;
   searchQuery: string;
@@ -24,6 +35,16 @@ const SEARCH_INPUT_CLASS =
   'w-full rounded-lg border border-slate-200 bg-slate-50 py-1.5 pr-7 pl-8 text-xs text-slate-900 placeholder:text-slate-400 focus:border-indigo-400 focus:bg-white focus:ring-2 focus:ring-indigo-100 focus:outline-none dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100 dark:placeholder:text-slate-500 dark:focus:border-indigo-500 dark:focus:bg-slate-900 dark:focus:ring-indigo-900/40';
 
 export function Header({
+  lists,
+  activeListId,
+  listTaskCounts,
+  hasAnyUnreadListUpdates,
+  isDriveConfigured,
+  isActiveListReadOnly,
+  onSelectList,
+  onOpenCreateList,
+  onOpenEditList,
+  onJoinSharedList,
   viewMode,
   onViewModeChange,
   searchQuery,
@@ -111,27 +132,41 @@ export function Header({
           </div>
         </div>
 
-        {/* Row 2: Full-width Filter tasks input */}
-        <div className="relative w-full">
-          <Search className="pointer-events-none absolute top-1/2 left-2.5 h-3.5 w-3.5 -translate-y-1/2 text-slate-400" />
-          <input
-            type="text"
-            value={searchQuery}
-            onChange={(e) => onSearchChange(e.target.value)}
-            placeholder="Filter tasks..."
-            aria-label="Filter tasks"
-            className={SEARCH_INPUT_CLASS}
+        {/* Row 2: Compact Lists dropdown + Filter tasks input */}
+        <div className="flex items-center gap-2">
+          <ListSwitcher
+            lists={lists}
+            activeListId={activeListId}
+            listTaskCounts={listTaskCounts}
+            hasAnyUnreadUpdates={hasAnyUnreadListUpdates}
+            isDriveConfigured={isDriveConfigured}
+            onSelectList={onSelectList}
+            onOpenCreateList={onOpenCreateList}
+            onOpenEditList={onOpenEditList}
+            onJoinSharedList={onJoinSharedList}
+            compact
           />
-          {searchQuery && (
-            <button
-              type="button"
-              onClick={() => onSearchChange('')}
-              aria-label="Clear search"
-              className="absolute top-1/2 right-2 -translate-y-1/2 text-slate-400 hover:text-slate-700 dark:hover:text-slate-200 cursor-pointer"
-            >
-              <X className="h-3.5 w-3.5" />
-            </button>
-          )}
+          <div className="relative min-w-0 flex-1">
+            <Search className="pointer-events-none absolute top-1/2 left-2.5 h-3.5 w-3.5 -translate-y-1/2 text-slate-400" />
+            <input
+              type="text"
+              value={searchQuery}
+              onChange={(e) => onSearchChange(e.target.value)}
+              placeholder="Filter tasks..."
+              aria-label="Filter tasks"
+              className={SEARCH_INPUT_CLASS}
+            />
+            {searchQuery && (
+              <button
+                type="button"
+                onClick={() => onSearchChange('')}
+                aria-label="Clear search"
+                className="absolute top-1/2 right-2 -translate-y-1/2 text-slate-400 hover:text-slate-700 dark:hover:text-slate-200 cursor-pointer"
+              >
+                <X className="h-3.5 w-3.5" />
+              </button>
+            )}
+          </div>
         </div>
       </div>
 
@@ -155,9 +190,21 @@ export function Header({
           </div>
         </div>
 
-        {/* Dead Center: Filter input (before) + Graph / List toggle */}
-        <div className="flex items-center justify-center gap-2.5">
-          <div className="relative w-44 md:w-52 lg:w-60">
+        {/* Dead Center: Lists dropdown + Filter input + Graph / List toggle */}
+        <div className="flex items-center justify-center gap-2">
+          <ListSwitcher
+            lists={lists}
+            activeListId={activeListId}
+            listTaskCounts={listTaskCounts}
+            hasAnyUnreadUpdates={hasAnyUnreadListUpdates}
+            isDriveConfigured={isDriveConfigured}
+            onSelectList={onSelectList}
+            onOpenCreateList={onOpenCreateList}
+            onOpenEditList={onOpenEditList}
+            onJoinSharedList={onJoinSharedList}
+          />
+
+          <div className="relative w-40 md:w-48 lg:w-56">
             <Search className="pointer-events-none absolute top-1/2 left-2.5 h-3.5 w-3.5 -translate-y-1/2 text-slate-400" />
             <input
               type="text"
@@ -237,14 +284,16 @@ export function Header({
             <Settings className="h-4 w-4" />
           </button>
 
-          <button
-            type="button"
-            onClick={onAddRootTask}
-            className="inline-flex h-8 shrink-0 items-center gap-1.5 rounded-lg bg-slate-900 px-3 text-xs font-medium text-white shadow-xs transition-colors hover:bg-slate-800 active:bg-slate-950 dark:bg-indigo-600 dark:hover:bg-indigo-500 cursor-pointer"
-          >
-            <Plus className="h-3.5 w-3.5" />
-            <span className="hidden lg:inline">New Task</span>
-          </button>
+          {!isActiveListReadOnly && (
+            <button
+              type="button"
+              onClick={onAddRootTask}
+              className="inline-flex h-8 shrink-0 items-center gap-1.5 rounded-lg bg-slate-900 px-3 text-xs font-medium text-white shadow-xs transition-colors hover:bg-slate-800 active:bg-slate-950 dark:bg-indigo-600 dark:hover:bg-indigo-500 cursor-pointer"
+            >
+              <Plus className="h-3.5 w-3.5" />
+              <span className="hidden lg:inline">New Task</span>
+            </button>
+          )}
         </div>
       </div>
     </header>

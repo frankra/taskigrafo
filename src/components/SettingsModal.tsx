@@ -849,7 +849,7 @@ export function SettingsModal({
                     <input
                       ref={fileInputRef}
                       type="file"
-                      accept="application/json,.json"
+                      accept="application/json,.json,.taskigrafo"
                       onChange={handleFileChange}
                       className="hidden"
                     />
