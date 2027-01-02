@@ -148,6 +148,8 @@ export interface AppSettings {
   fabPosition: FabPosition;
   /** Hide info & success notification toasts (errors & warnings still appear) */
   hideToasts: boolean;
+  /** Shake mobile device to open the Report a Bug dialog */
+  shakeToReportBug: boolean;
   /** Automatically archive root tasks when marked completed */
   autoArchiveCompletedRoots: boolean;
   /** Automatically archive subtasks when marked completed */

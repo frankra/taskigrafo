@@ -1,4 +1,5 @@
 import { Component, type ErrorInfo, type ReactNode } from 'react';
+import { buildGitHubIssueUrl, recordBugReportError } from '../lib/bugReport';
 import { clearAllTasks, getAllTasks } from '../lib/db';
 
 interface ErrorBoundaryProps {
@@ -25,7 +26,21 @@ export class ErrorBoundary extends Component<ErrorBoundaryProps, ErrorBoundarySt
 
   componentDidCatch(error: Error, info: ErrorInfo): void {
     console.error('Taskigrafo ErrorBoundary caught error:', error, info);
+    recordBugReportError({
+      kind: 'react-boundary',
+      message: error.message || 'React render crash',
+      stack: [error.stack, info.componentStack].filter(Boolean).join('\n'),
+    });
   }
+
+  private handleReportOnGitHub = () => {
+    const url = buildGitHubIssueUrl(
+      { trigger: 'error-boundary' },
+      this.state.errorMessage.slice(0, 80),
+      'The app crashed and showed the ErrorBoundary fallback screen.',
+    );
+    window.open(url, '_blank', 'noopener,noreferrer');
+  };
 
   private handleReload = () => {
     window.location.reload();
@@ -77,9 +92,16 @@ export class ErrorBoundary extends Component<ErrorBoundaryProps, ErrorBoundarySt
             <button
               type="button"
               onClick={this.handleReload}
-              className="rounded-lg bg-indigo-600 px-3.5 py-2 text-xs font-medium text-white hover:bg-indigo-700 cursor-pointer"
+              className="btn-primary rounded-lg px-3.5 py-2 text-xs font-medium"
             >
               Reload app
+            </button>
+            <button
+              type="button"
+              onClick={this.handleReportOnGitHub}
+              className="rounded-lg border border-slate-200 bg-white px-3.5 py-2 text-xs font-medium text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200 cursor-pointer"
+            >
+              Report bug on GitHub
             </button>
             <button
               type="button"
@@ -96,6 +118,10 @@ export class ErrorBoundary extends Component<ErrorBoundaryProps, ErrorBoundarySt
               Clear local database
             </button>
           </div>
+          <p className="mt-3 text-[11px] leading-relaxed text-slate-500 dark:text-slate-400">
+            Note: GitHub issues are public. Diagnostics exclude your task titles and personal data
+            — if you attach a screenshot on GitHub, blur any private tasks first.
+          </p>
         </div>
       </div>
     );

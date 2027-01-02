@@ -86,6 +86,7 @@ export const DEFAULT_SETTINGS: AppSettings = {
   theme: 'light',
   fabPosition: 'right',
   hideToasts: false,
+  shakeToReportBug: false,
   autoArchiveCompletedRoots: true,
   autoArchiveCompletedSubtasks: false,
   reuseArchivedTasks: false,

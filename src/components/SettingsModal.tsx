@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import {
   AlertTriangle,
+  Bug,
   Cloud,
   Download,
   LogIn,
@@ -15,6 +16,7 @@ import {
   Upload,
   X,
 } from 'lucide-react';
+import { isDeviceMotionSupported } from '../lib/bugReport';
 import { DRIVE_APPDATA_SCOPE } from '../lib/driveSync';
 import { MAX_SNAPSHOT_BYTES } from '../lib/validation';
 import type { AppSettings, FabPosition, SyncMeta, SyncStatusKind, ThemeMode } from '../types/task';
@@ -64,6 +66,8 @@ interface SettingsModalProps {
   onSetTheme: (theme: ThemeMode) => void;
   onSetFabPosition: (pos: FabPosition) => void;
   onToggleHideToasts: () => void;
+  onToggleShakeToReportBug: () => void;
+  onOpenBugReport: () => void;
   onExportJson: () => string;
   onImportJson: (raw: string) => Promise<void>;
   onLoadSampleData: () => Promise<void>;
@@ -92,6 +96,8 @@ export function SettingsModal({
   onSetTheme,
   onSetFabPosition,
   onToggleHideToasts,
+  onToggleShakeToReportBug,
+  onOpenBugReport,
   onExportJson,
   onImportJson,
   onLoadSampleData,
@@ -407,25 +413,35 @@ export function SettingsModal({
                       {updateStatus.message ?? 'Installed build commit baked in at build time.'}
                     </div>
                   </div>
-                  <button
-                    type="button"
-                    disabled={updateStatus.kind === 'checking' || updateStatus.kind === 'updating'}
-                    onClick={() => void handleCheckForUpdates()}
-                    className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 transition-colors hover:bg-slate-50 disabled:opacity-50 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200 dark:hover:bg-slate-700 cursor-pointer"
-                  >
-                    <RefreshCw
-                      className={`h-3.5 w-3.5 ${
-                        updateStatus.kind === 'checking' || updateStatus.kind === 'updating'
-                          ? 'animate-spin'
-                          : ''
-                      }`}
-                    />
-                    {updateStatus.kind === 'checking'
-                      ? 'Checking…'
-                      : updateStatus.kind === 'updating'
-                        ? 'Updating…'
-                        : 'Check for updates'}
-                  </button>
+                  <div className="flex flex-wrap items-center gap-2">
+                    <button
+                      type="button"
+                      disabled={updateStatus.kind === 'checking' || updateStatus.kind === 'updating'}
+                      onClick={() => void handleCheckForUpdates()}
+                      className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 transition-colors hover:bg-slate-50 disabled:opacity-50 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200 dark:hover:bg-slate-700 cursor-pointer"
+                    >
+                      <RefreshCw
+                        className={`h-3.5 w-3.5 ${
+                          updateStatus.kind === 'checking' || updateStatus.kind === 'updating'
+                            ? 'animate-spin'
+                            : ''
+                        }`}
+                      />
+                      {updateStatus.kind === 'checking'
+                        ? 'Checking…'
+                        : updateStatus.kind === 'updating'
+                          ? 'Updating…'
+                          : 'Check for updates'}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={onOpenBugReport}
+                      className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 transition-colors hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200 dark:hover:bg-slate-700 cursor-pointer"
+                    >
+                      <Bug className="h-3.5 w-3.5" />
+                      Report a Bug
+                    </button>
+                  </div>
                 </section>
 
                 {/* Local Graph Overview */}
@@ -530,6 +546,38 @@ export function SettingsModal({
                     />
                   </button>
                 </section>
+
+                {/* Shake to report a bug (mobile / devices with motion sensors) */}
+                {isDeviceMotionSupported() && (
+                  <section className="flex items-center justify-between gap-3 rounded-xl border border-slate-200 p-4 dark:border-slate-800">
+                    <div>
+                      <div className="text-xs font-semibold text-slate-900 dark:text-slate-100">
+                        Shake to report a bug
+                      </div>
+                      <div className="mt-0.5 text-[11px] text-slate-500 dark:text-slate-400">
+                        Shake your device to open a pre-filled GitHub bug report with screen
+                        diagnostics and sanitized error logs.
+                      </div>
+                    </div>
+                    <button
+                      type="button"
+                      role="switch"
+                      aria-checked={settings.shakeToReportBug}
+                      onClick={onToggleShakeToReportBug}
+                      className={`relative inline-flex h-5 w-9 shrink-0 rounded-full border-2 border-transparent transition-colors cursor-pointer ${
+                        settings.shakeToReportBug
+                          ? 'bg-indigo-600'
+                          : 'bg-slate-300 dark:bg-slate-600'
+                      }`}
+                    >
+                      <span
+                        className={`inline-block h-4 w-4 rounded-full bg-white shadow transition-transform ${
+                          settings.shakeToReportBug ? 'translate-x-4' : 'translate-x-0'
+                        }`}
+                      />
+                    </button>
+                  </section>
+                )}
 
                 {/* Per-list behavior pointer */}
                 <section className="rounded-xl border border-slate-200 bg-slate-50/70 p-3.5 text-xs text-slate-600 dark:border-slate-800 dark:bg-slate-950/60 dark:text-slate-400">

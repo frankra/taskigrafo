@@ -39,6 +39,7 @@ import {
   shareDriveFileWithEmail,
   syncWithGoogleDrive,
 } from '../lib/driveSync';
+import { requestShakePermission } from '../lib/bugReport';
 import { summarizeMarkdownNotes } from '../lib/markdown';
 import { createSampleTasks } from '../lib/seed';
 import { trackEvent } from '../lib/telemetry';
@@ -1462,6 +1463,24 @@ export function useTaskStore() {
     }
   }, [clearAllToasts, settings]);
 
+  const toggleShakeToReportBug = useCallback(async () => {
+    const enabling = !settings.shakeToReportBug;
+    if (enabling) {
+      const granted = await requestShakePermission();
+      if (!granted) {
+        pushToast(
+          'Motion sensor permission was denied. Enable motion access in your browser settings to use Shake to Report.',
+          'warning',
+          { durationMs: 6000 },
+        );
+        return;
+      }
+    }
+    const next = { ...settings, shakeToReportBug: enabling };
+    setSettings(next);
+    await saveSettings(next);
+  }, [pushToast, settings]);
+
   const toggleAutoArchiveCompletedRoots = useCallback(async () => {
     const next = {
       ...settings,
@@ -2859,6 +2878,7 @@ export function useTaskStore() {
     toggleTheme,
     setFabPosition,
     toggleHideToasts,
+    toggleShakeToReportBug,
     toggleAutoArchiveCompletedRoots,
     toggleAutoArchiveCompletedSubtasks,
     toggleReuseArchivedTasks,

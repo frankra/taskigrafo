@@ -1,5 +1,6 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Eye, Plus } from 'lucide-react';
+import { BugReportModal } from './components/BugReportModal';
 import { DeleteModal } from './components/DeleteModal';
 import { GraphView } from './components/GraphView';
 import { Header } from './components/Header';
@@ -10,6 +11,7 @@ import { SyncSessionModal } from './components/SyncSessionModal';
 import { TaskModal } from './components/TaskModal';
 import { ToastStack } from './components/ToastStack';
 import { useTaskStore } from './hooks/useTaskStore';
+import type { BugReportContext } from './lib/bugReport';
 import { trackEvent } from './lib/telemetry';
 import { getSubtreeStats, getVisibleTaskIdsForSearch } from './lib/tree';
 import type { DeleteSubtreeStrategy, Priority, Task, TaskList } from './types/task';
@@ -28,6 +30,12 @@ export function App() {
   const [deleteTarget, setDeleteTarget] = useState<Task | null>(null);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [syncSessionOpen, setSyncSessionOpen] = useState(false);
+  const [bugReport, setBugReport] = useState<{ open: boolean; context: BugReportContext }>({
+    open: false,
+    context: { trigger: 'settings' },
+  });
+  const lastShakeAtRef = useRef(0);
+  const firstSpikeAtRef = useRef(0);
   const [focusQuickAddSignal, setFocusQuickAddSignal] = useState(0);
   const [graphFocusRequest, setGraphFocusRequest] = useState<{
     id: string | null;
@@ -55,7 +63,86 @@ export function App() {
   }, [deleteTarget, store.childrenMap]);
 
   const hasModalOpen =
-    taskModal.open || settingsOpen || syncSessionOpen || listModal.open || deleteTarget !== null;
+    taskModal.open ||
+    settingsOpen ||
+    syncSessionOpen ||
+    listModal.open ||
+    deleteTarget !== null ||
+    bugReport.open;
+
+  const buildCurrentBugContext = useCallback(
+    (trigger: BugReportContext['trigger']): BugReportContext => {
+      const openModal = taskModal.open
+        ? 'task'
+        : listModal.open
+          ? 'list'
+          : syncSessionOpen
+            ? 'sync'
+            : deleteTarget !== null
+              ? 'delete'
+              : settingsOpen
+                ? 'settings'
+                : null;
+      return {
+        trigger,
+        viewMode: store.settings.viewMode,
+        openModal,
+        theme: store.settings.theme,
+        syncStatus: store.syncStatus,
+        listSyncMode: store.activeList?.syncMode,
+        listRole: store.activeList?.role,
+        searchActive: store.searchQuery.trim().length > 0,
+      };
+    },
+    [
+      deleteTarget,
+      listModal.open,
+      settingsOpen,
+      store.activeList?.role,
+      store.activeList?.syncMode,
+      store.searchQuery,
+      store.settings.theme,
+      store.settings.viewMode,
+      store.syncStatus,
+      syncSessionOpen,
+      taskModal.open,
+    ],
+  );
+
+  // Shake-to-report-bug listener (opt-in via Settings -> General)
+  useEffect(() => {
+    if (!store.settings.shakeToReportBug || typeof window === 'undefined') return;
+    if (!('DeviceMotionEvent' in window)) return;
+
+    const SHAKE_THRESHOLD = 22; // m/s^2 total acceleration including gravity
+    const DOUBLE_SPIKE_WINDOW_MS = 650;
+    const COOLDOWN_MS = 3000;
+
+    const onDeviceMotion = (e: DeviceMotionEvent) => {
+      if (bugReport.open) return;
+      const acc = e.accelerationIncludingGravity ?? e.acceleration;
+      if (!acc) return;
+      const x = acc.x ?? 0;
+      const y = acc.y ?? 0;
+      const z = acc.z ?? 0;
+      const magnitude = Math.sqrt(x * x + y * y + z * z);
+      if (magnitude < SHAKE_THRESHOLD) return;
+
+      const now = Date.now();
+      if (now - lastShakeAtRef.current < COOLDOWN_MS) return;
+
+      if (now - firstSpikeAtRef.current <= DOUBLE_SPIKE_WINDOW_MS && now - firstSpikeAtRef.current > 80) {
+        firstSpikeAtRef.current = 0;
+        lastShakeAtRef.current = now;
+        setBugReport({ open: true, context: buildCurrentBugContext('shake') });
+      } else {
+        firstSpikeAtRef.current = now;
+      }
+    };
+
+    window.addEventListener('devicemotion', onDeviceMotion);
+    return () => window.removeEventListener('devicemotion', onDeviceMotion);
+  }, [bugReport.open, buildCurrentBugContext, store.settings.shakeToReportBug]);
 
   // Track PWA install events and standalone installed launches once per session
   useEffect(() => {
@@ -394,6 +481,12 @@ export function App() {
         onSetTheme={(theme) => void store.setTheme(theme)}
         onSetFabPosition={(pos) => void store.setFabPosition(pos)}
         onToggleHideToasts={() => void store.toggleHideToasts()}
+        onToggleShakeToReportBug={() => void store.toggleShakeToReportBug()}
+        onOpenBugReport={() => {
+          const ctx = buildCurrentBugContext('settings');
+          setSettingsOpen(false);
+          setBugReport({ open: true, context: ctx });
+        }}
         onExportJson={store.exportSnapshotJson}
         onImportJson={store.importSnapshotJson}
         onLoadSampleData={store.loadSampleData}
@@ -416,6 +509,12 @@ export function App() {
         onRefreshSession={store.refreshDriveSession}
         onSyncNow={store.runDriveSync}
         onDisconnect={store.signOutDrive}
+      />
+
+      <BugReportModal
+        isOpen={bugReport.open}
+        context={bugReport.context}
+        onClose={() => setBugReport((prev) => ({ ...prev, open: false }))}
       />
 
       {/* Mobile Floating Action Button (+) — Graph view only (List view has quick-add bar) */}
