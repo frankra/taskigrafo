@@ -43,12 +43,12 @@ interface ListViewProps {
   onToggleComplete: (taskId: string) => void;
   onArchiveTask: (taskId: string) => void;
   onUnarchiveTask: (taskId: string) => void;
-  onReuseArchivedTask: (taskId: string, parentId: string | null) => Promise<void>;
+  onReuseArchivedTask: (taskId: string, parentId: string | null) => Promise<Task | null | void>;
   onToggleCollapse: (taskId: string) => void;
   onReparentTask: (taskId: string, newParentId: string | null) => Promise<void>;
   onExpandAll: () => void;
   onCollapseAll: () => void;
-  onQuickCreate: (title: string, parentId: string | null) => Promise<void>;
+  onQuickCreate: (title: string, parentId: string | null) => Promise<Task | null | void>;
   onEditTask: (task: Task) => void;
   onRequestDelete: (task: Task) => void;
 }
@@ -140,6 +140,7 @@ export function ListView({
   const [inlineHighlightedIdx, setInlineHighlightedIdx] = useState(-1);
   const quickInputRef = useRef<HTMLInputElement>(null);
   const inlineInputRef = useRef<HTMLInputElement>(null);
+  const pendingFocusIdRef = useRef<string | null>(null);
   const [archiveOpen, setArchiveOpen] = useState(false);
   const [expandedArchivedIds, setExpandedArchivedIds] = useState<Set<string>>(() => new Set());
   const collaboratorByEmail = useMemo(() => {
@@ -291,8 +292,58 @@ export function ListView({
 
   const focusRow = (taskId: string) => {
     setSelectedId(taskId);
-    rowRefs.current.get(taskId)?.focus();
+    const el = rowRefs.current.get(taskId);
+    if (el) {
+      el.focus();
+      el.scrollIntoView({ block: 'nearest' });
+    }
   };
+
+  // Focus newly created or restored task once its row is rendered in the DOM
+  useEffect(() => {
+    const pendingId = pendingFocusIdRef.current;
+    if (!pendingId) return;
+    const el = rowRefs.current.get(pendingId);
+    if (el) {
+      pendingFocusIdRef.current = null;
+      setSelectedId(pendingId);
+      el.focus();
+      el.scrollIntoView({ block: 'nearest' });
+    }
+  }, [rows]);
+
+  // If no task row is focused, ArrowDown / ArrowUp focuses a task so keyboard nav works immediately
+  useEffect(() => {
+    const onWindowKeyDown = (e: KeyboardEvent) => {
+      if (e.key !== 'ArrowDown' && e.key !== 'ArrowUp') return;
+      if (e.ctrlKey || e.metaKey || e.altKey || e.shiftKey) return;
+      if (rows.length === 0) return;
+      if (document.querySelector('[role="dialog"], [role="alertdialog"]')) return;
+
+      const active = document.activeElement as HTMLElement | null;
+      if (
+        active &&
+        (active.tagName === 'INPUT' ||
+          active.tagName === 'TEXTAREA' ||
+          active.tagName === 'SELECT' ||
+          active.isContentEditable ||
+          active.getAttribute('role') === 'treeitem')
+      ) {
+        return;
+      }
+
+      e.preventDefault();
+      if (selectedId && rowRefs.current.has(selectedId)) {
+        focusRow(selectedId);
+      } else {
+        const target = e.key === 'ArrowDown' ? rows[0] : rows[rows.length - 1];
+        focusRow(target.task.id);
+      }
+    };
+
+    window.addEventListener('keydown', onWindowKeyDown);
+    return () => window.removeEventListener('keydown', onWindowKeyDown);
+  }, [rows, selectedId]);
 
   const quickSuggestions = useMemo(() => {
     if (readOnly || !reuseArchivedTasks || quickSuggestionsDismissed) return [];
@@ -336,6 +387,15 @@ export function ListView({
     setInlineSubtaskParentId(parentId);
   };
 
+  const focusTaskWhenReady = (taskId: string) => {
+    if (rowRefs.current.has(taskId)) {
+      focusRow(taskId);
+    } else {
+      pendingFocusIdRef.current = taskId;
+      setSelectedId(taskId);
+    }
+  };
+
   const commitInlineSubtask = async () => {
     const parentId = inlineSubtaskParentId;
     const trimmed = inlineSubtaskTitle.trim();
@@ -345,6 +405,7 @@ export function ListView({
     setInlineHighlightedIdx(-1);
     if (parentId && trimmed) {
       await onQuickCreate(trimmed, parentId);
+      focusTaskWhenReady(parentId);
     }
   };
 
@@ -356,17 +417,23 @@ export function ListView({
     setInlineHighlightedIdx(-1);
     if (parentId) {
       await onReuseArchivedTask(archivedTask.id, parentId);
+      focusTaskWhenReady(parentId);
     }
   };
 
   const cancelInlineSubtask = () => {
+    const parentId = inlineSubtaskParentId;
     setInlineSubtaskParentId(null);
     setInlineSubtaskTitle('');
     setInlineSuggestionsDismissed(false);
     setInlineHighlightedIdx(-1);
+    if (parentId) {
+      window.setTimeout(() => focusRow(parentId), 0);
+    }
   };
 
   const handleRowKeyDown = (e: React.KeyboardEvent, row: FlatRow, index: number) => {
+    if (document.querySelector('[role="dialog"], [role="alertdialog"]')) return;
     if (e.key === 'ArrowDown') {
       e.preventDefault();
       if (index < rows.length - 1) focusRow(rows[index + 1].task.id);

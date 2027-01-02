@@ -27,6 +27,10 @@ export function App() {
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [syncSessionOpen, setSyncSessionOpen] = useState(false);
   const [focusQuickAddSignal, setFocusQuickAddSignal] = useState(0);
+  const [graphFocusRequest, setGraphFocusRequest] = useState<{
+    id: string | null;
+    seq: number;
+  } | null>(null);
   const [listModal, setListModal] = useState<{
     open: boolean;
     mode: 'create' | 'edit';
@@ -131,7 +135,14 @@ export function App() {
     if (taskModal.mode === 'edit' && taskModal.task) {
       void store.updateTask(taskModal.task.id, data);
     } else {
-      void store.createTask(data);
+      void store.createTask(data).then(() => {
+        if (store.settings.viewMode === 'graph') {
+          setGraphFocusRequest((prev) => ({
+            id: data.parentId,
+            seq: (prev?.seq ?? 0) + 1,
+          }));
+        }
+      });
     }
   };
 
@@ -222,6 +233,7 @@ export function App() {
             visualStates={store.visualStates}
             visibleTaskIds={visibleActiveTaskIds}
             fabPosition={store.settings.fabPosition}
+            focusTaskRequest={graphFocusRequest}
             collaborators={store.activeList?.collaborators}
             readOnly={store.isActiveListReadOnly}
             onToggleComplete={(id) => void store.toggleTaskCompleted(id)}
@@ -248,14 +260,14 @@ export function App() {
             onArchiveTask={(id) => void store.archiveTask(id)}
             onUnarchiveTask={(id) => void store.unarchiveTask(id)}
             onReuseArchivedTask={async (taskId, parentId) => {
-              await store.reuseArchivedTask(taskId, { parentId });
+              return store.reuseArchivedTask(taskId, { parentId });
             }}
             onToggleCollapse={store.toggleCollapse}
             onReparentTask={(id, newParentId) => store.reparentTask(id, newParentId)}
             onExpandAll={store.expandAll}
             onCollapseAll={store.collapseAllParents}
             onQuickCreate={async (title, parentId) => {
-              await store.createTask({
+              return store.createTask({
                 title,
                 priority: 'none',
                 dueDate: null,
@@ -304,7 +316,14 @@ export function App() {
         onClose={() => setTaskModal((prev) => ({ ...prev, open: false }))}
         onSave={handleSaveTaskModal}
         onReuseArchived={(taskId, data) => {
-          void store.reuseArchivedTask(taskId, data);
+          void store.reuseArchivedTask(taskId, data).then(() => {
+            if (store.settings.viewMode === 'graph') {
+              setGraphFocusRequest((prev) => ({
+                id: data.parentId,
+                seq: (prev?.seq ?? 0) + 1,
+              }));
+            }
+          });
         }}
         onRequestDelete={handleRequestDelete}
       />

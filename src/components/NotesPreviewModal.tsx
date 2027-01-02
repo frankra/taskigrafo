@@ -1,4 +1,4 @@
-import { useEffect } from 'react';
+import { useEffect, useRef } from 'react';
 import { Edit3, X } from 'lucide-react';
 import { MarkdownNotes } from './MarkdownNotes';
 
@@ -17,8 +17,11 @@ export function NotesPreviewModal({
   onClose,
   onEdit,
 }: NotesPreviewModalProps) {
+  const scrollBodyRef = useRef<HTMLDivElement>(null);
+
   useEffect(() => {
     if (!isOpen) return;
+    window.setTimeout(() => scrollBodyRef.current?.focus(), 10);
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
         e.stopPropagation();
@@ -72,7 +75,11 @@ export function NotesPreviewModal({
             </button>
           </div>
         </div>
-        <div className="custom-scrollbar flex-1 overflow-y-auto overscroll-contain p-5 sm:p-6">
+        <div
+          ref={scrollBodyRef}
+          tabIndex={-1}
+          className="custom-scrollbar flex-1 overflow-y-auto overscroll-contain p-5 outline-none sm:p-6"
+        >
           <MarkdownNotes notes={notes} variant="full" />
         </div>
       </div>

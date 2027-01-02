@@ -1,4 +1,4 @@
-import { useEffect } from 'react';
+import { useEffect, useRef } from 'react';
 import { AlertTriangle, CornerLeftUp, Trash2, X } from 'lucide-react';
 import type { DeleteSubtreeStrategy, Task } from '../types/task';
 
@@ -17,10 +17,32 @@ export function DeleteModal({
   onCancel,
   onConfirm,
 }: DeleteModalProps) {
+  const optionRefs = useRef<(HTMLButtonElement | null)[]>([]);
+
   useEffect(() => {
     if (!task) return;
+    window.setTimeout(() => optionRefs.current[0]?.focus(), 10);
+
     const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') onCancel();
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        onCancel();
+        return;
+      }
+      if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+        e.preventDefault();
+        const buttons = optionRefs.current.filter((el): el is HTMLButtonElement => el !== null);
+        if (buttons.length === 0) return;
+        const currentIdx = buttons.indexOf(document.activeElement as HTMLButtonElement);
+        const delta = e.key === 'ArrowDown' ? 1 : -1;
+        const nextIdx =
+          currentIdx === -1
+            ? delta > 0
+              ? 0
+              : buttons.length - 1
+            : (currentIdx + delta + buttons.length) % buttons.length;
+        buttons[nextIdx].focus();
+      }
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
@@ -74,9 +96,12 @@ export function DeleteModal({
 
           <div className="space-y-2.5">
             <button
+              ref={(el) => {
+                optionRefs.current[0] = el;
+              }}
               type="button"
               onClick={() => onConfirm(task.id, 'promote')}
-              className="flex w-full items-start gap-3 rounded-xl border border-slate-200 p-3.5 text-left transition-colors hover:border-indigo-300 hover:bg-indigo-50/50 dark:border-slate-700 dark:hover:border-indigo-700 dark:hover:bg-indigo-950/40 cursor-pointer"
+              className="flex w-full items-start gap-3 rounded-xl border border-slate-200 p-3.5 text-left transition-colors hover:border-indigo-300 hover:bg-indigo-50/50 focus:border-indigo-400 focus:ring-2 focus:ring-indigo-300 focus:outline-none dark:border-slate-700 dark:hover:border-indigo-700 dark:hover:bg-indigo-950/40 dark:focus:ring-indigo-500/70 cursor-pointer"
             >
               <CornerLeftUp className="mt-0.5 h-4 w-4 shrink-0 text-indigo-600 dark:text-indigo-400" />
               <div>
@@ -90,9 +115,12 @@ export function DeleteModal({
             </button>
 
             <button
+              ref={(el) => {
+                optionRefs.current[1] = el;
+              }}
               type="button"
               onClick={() => onConfirm(task.id, 'cascade')}
-              className="flex w-full items-start gap-3 rounded-xl border border-rose-200 p-3.5 text-left transition-colors hover:border-rose-300 hover:bg-rose-50/60 dark:border-rose-900 dark:hover:border-rose-700 dark:hover:bg-rose-950/40 cursor-pointer"
+              className="flex w-full items-start gap-3 rounded-xl border border-rose-200 p-3.5 text-left transition-colors hover:border-rose-300 hover:bg-rose-50/60 focus:border-rose-400 focus:ring-2 focus:ring-rose-300 focus:outline-none dark:border-rose-900 dark:hover:border-rose-700 dark:hover:bg-rose-950/40 dark:focus:ring-rose-500/70 cursor-pointer"
             >
               <Trash2 className="mt-0.5 h-4 w-4 shrink-0 text-rose-600 dark:text-rose-400" />
               <div>
@@ -108,9 +136,12 @@ export function DeleteModal({
 
           <div className="flex justify-end pt-1">
             <button
+              ref={(el) => {
+                optionRefs.current[2] = el;
+              }}
               type="button"
               onClick={onCancel}
-              className="rounded-lg border border-slate-200 px-3 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:text-slate-300 dark:hover:bg-slate-800 cursor-pointer"
+              className="rounded-lg border border-slate-200 px-3 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50 focus:ring-2 focus:ring-indigo-300 focus:outline-none dark:border-slate-700 dark:text-slate-300 dark:hover:bg-slate-800 dark:focus:ring-indigo-500/70 cursor-pointer"
             >
               Cancel
             </button>

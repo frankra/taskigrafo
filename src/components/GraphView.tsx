@@ -31,6 +31,7 @@ interface GraphViewProps {
   visualStates: Map<string, VisualState>;
   visibleTaskIds: Set<string> | null;
   fabPosition: FabPosition;
+  focusTaskRequest?: { id: string | null; seq: number } | null;
   collaborators?: ListCollaborator[];
   readOnly?: boolean;
   onToggleComplete: (taskId: string) => void;
@@ -129,6 +130,7 @@ export function GraphView({
   visualStates,
   visibleTaskIds,
   fabPosition,
+  focusTaskRequest = null,
   collaborators = [],
   readOnly = false,
   onToggleComplete,
@@ -153,6 +155,7 @@ export function GraphView({
     typeof window !== 'undefined' ? window.matchMedia('(max-width: 639px)').matches : false,
   );
   const nodeRefs = useRef<Map<string, HTMLDivElement>>(new Map());
+  const handledFocusSeqRef = useRef<number>(0);
   const [nodeDrag, setNodeDrag] = useState<NodeDragState | null>(null);
   const nodeDragRef = useRef<NodeDragState | null>(null);
   const excludedDuringNodeDragRef = useRef<Set<string>>(new Set());
@@ -387,7 +390,59 @@ export function GraphView({
     [layoutNodeMap],
   );
 
+  // Restore focus to the parent (or previously selected node) after creating/reopening a task
+  useEffect(() => {
+    if (!focusTaskRequest || focusTaskRequest.seq === handledFocusSeqRef.current) return;
+    const targetId = focusTaskRequest.id ?? selectedId;
+    handledFocusSeqRef.current = focusTaskRequest.seq;
+    if (targetId && nodeRefs.current.has(targetId)) {
+      window.setTimeout(() => focusNode(targetId), 0);
+    }
+  }, [focusNode, focusTaskRequest, layout.nodes, selectedId]);
+
+  // If no task node is focused, Arrow keys focus a task so keyboard navigation works immediately
+  useEffect(() => {
+    const onWindowKeyDown = (e: KeyboardEvent) => {
+      if (
+        e.key !== 'ArrowDown' &&
+        e.key !== 'ArrowUp' &&
+        e.key !== 'ArrowLeft' &&
+        e.key !== 'ArrowRight'
+      ) {
+        return;
+      }
+      if (e.ctrlKey || e.metaKey || e.altKey || e.shiftKey) return;
+      if (layout.nodes.length === 0) return;
+      if (document.querySelector('[role="dialog"], [role="alertdialog"]')) return;
+
+      const active = document.activeElement as HTMLElement | null;
+      if (
+        active &&
+        (active.tagName === 'INPUT' ||
+          active.tagName === 'TEXTAREA' ||
+          active.tagName === 'SELECT' ||
+          active.isContentEditable ||
+          active.getAttribute('role') === 'treeitem')
+      ) {
+        return;
+      }
+
+      e.preventDefault();
+      if (selectedId && nodeRefs.current.has(selectedId)) {
+        focusNode(selectedId);
+      } else {
+        const roots = nodesByDepth.get(0) ?? layout.nodes;
+        const target = e.key === 'ArrowUp' ? roots[roots.length - 1] : roots[0];
+        if (target) focusNode(target.task.id);
+      }
+    };
+
+    window.addEventListener('keydown', onWindowKeyDown);
+    return () => window.removeEventListener('keydown', onWindowKeyDown);
+  }, [focusNode, layout.nodes, nodesByDepth, selectedId]);
+
   const handleNodeKeyDown = (e: React.KeyboardEvent<HTMLDivElement>, node: LayoutNode) => {
+    if (document.querySelector('[role="dialog"], [role="alertdialog"]')) return;
     const { task } = node;
     const isInnerButton =
       e.target !== e.currentTarget && (e.target as HTMLElement).tagName === 'BUTTON';
