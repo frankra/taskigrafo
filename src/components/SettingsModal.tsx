@@ -63,6 +63,7 @@ interface SettingsModalProps {
   onSetSyncIntervalSeconds: (seconds: number) => void;
   onSetTheme: (theme: ThemeMode) => void;
   onSetFabPosition: (pos: FabPosition) => void;
+  onToggleHideToasts: () => void;
   onExportJson: () => string;
   onImportJson: (raw: string) => Promise<void>;
   onLoadSampleData: () => Promise<void>;
@@ -90,6 +91,7 @@ export function SettingsModal({
   onSetSyncIntervalSeconds,
   onSetTheme,
   onSetFabPosition,
+  onToggleHideToasts,
   onExportJson,
   onImportJson,
   onLoadSampleData,
@@ -497,6 +499,36 @@ export function SettingsModal({
                       Dark
                     </button>
                   </div>
+                </section>
+
+                {/* Hide notification toasts */}
+                <section className="flex items-center justify-between gap-3 rounded-xl border border-slate-200 p-4 dark:border-slate-800">
+                  <div>
+                    <div className="text-xs font-semibold text-slate-900 dark:text-slate-100">
+                      Hide notification toasts
+                    </div>
+                    <div className="mt-0.5 text-[11px] text-slate-500 dark:text-slate-400">
+                      Suppress info and confirmation popups at the bottom of the screen. Critical
+                      warnings and sync errors will still appear.
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    role="switch"
+                    aria-checked={settings.hideToasts}
+                    onClick={onToggleHideToasts}
+                    className={`relative inline-flex h-5 w-9 shrink-0 rounded-full border-2 border-transparent transition-colors cursor-pointer ${
+                      settings.hideToasts
+                        ? 'bg-indigo-600'
+                        : 'bg-slate-300 dark:bg-slate-600'
+                    }`}
+                  >
+                    <span
+                      className={`inline-block h-4 w-4 rounded-full bg-white shadow transition-transform ${
+                        settings.hideToasts ? 'translate-x-4' : 'translate-x-0'
+                      }`}
+                    />
+                  </button>
                 </section>
 
                 {/* Per-list behavior pointer */}

@@ -10,7 +10,9 @@ import {
   Link2,
   Maximize2,
   Plus,
+  Redo2,
   Trash2,
+  Undo2,
   ZoomIn,
   ZoomOut,
 } from 'lucide-react';
@@ -39,6 +41,10 @@ interface GraphViewProps {
   onAddSubtask: (parentId: string | null) => void;
   onEditTask: (task: Task, initialFocus?: 'title' | 'notes') => void;
   onRequestDelete: (task: Task) => void;
+  canUndo: boolean;
+  canRedo: boolean;
+  onUndo: () => void;
+  onRedo: () => void;
 }
 
 const NODE_WIDTH = 248;
@@ -138,6 +144,10 @@ export function GraphView({
   onAddSubtask,
   onEditTask,
   onRequestDelete,
+  canUndo,
+  canRedo,
+  onUndo,
+  onRedo,
 }: GraphViewProps) {
   const collaboratorByEmail = useMemo(() => {
     const map = new Map<string, ListCollaborator>();
@@ -1321,6 +1331,30 @@ export function GraphView({
             fabPosition === 'left' ? 'right-3' : 'left-3'
           }`}
         >
+          <button
+            type="button"
+            disabled={!canUndo}
+            onClick={onUndo}
+            title="Undo (Ctrl/Cmd+Z)"
+            aria-label="Undo"
+            className="hidden rounded-lg p-1.5 text-slate-600 hover:bg-slate-100 hover:text-slate-900 disabled:opacity-35 dark:text-slate-300 dark:hover:bg-slate-800 dark:hover:text-white sm:inline-flex cursor-pointer disabled:cursor-default"
+          >
+            <Undo2 className="h-4 w-4" />
+          </button>
+          <button
+            type="button"
+            disabled={!canRedo}
+            onClick={onRedo}
+            title="Redo (Ctrl/Cmd+Y)"
+            aria-label="Redo"
+            className="hidden rounded-lg p-1.5 text-slate-600 hover:bg-slate-100 hover:text-slate-900 disabled:opacity-35 dark:text-slate-300 dark:hover:bg-slate-800 dark:hover:text-white sm:inline-flex cursor-pointer disabled:cursor-default"
+          >
+            <Redo2 className="h-4 w-4" />
+          </button>
+          <span
+            aria-hidden="true"
+            className="mx-0.5 hidden h-4 w-px bg-slate-200 dark:bg-slate-700 sm:inline-block"
+          />
           <button
             type="button"
             onClick={() => zoomBy(0.82)}

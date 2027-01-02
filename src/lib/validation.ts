@@ -98,6 +98,14 @@ function sanitizeTask(raw: unknown, index: number): Task {
     assigneeEmail = trimmedEmail.length > 0 ? trimmedEmail : null;
   }
 
+  let sortOrder: number | undefined;
+  if (raw.sortOrder !== undefined && raw.sortOrder !== null) {
+    if (typeof raw.sortOrder !== 'number' || !Number.isFinite(raw.sortOrder)) {
+      throw new Error(`Invalid task "${raw.id}": "sortOrder" must be a finite number if provided.`);
+    }
+    sortOrder = raw.sortOrder;
+  }
+
   if (typeof raw.createdAt !== 'number' || !Number.isFinite(raw.createdAt)) {
     throw new Error(`Invalid task "${raw.id}": "createdAt" must be a finite number.`);
   }
@@ -181,6 +189,7 @@ function sanitizeTask(raw: unknown, index: number): Task {
     priority,
     dueDate,
     ...(assigneeEmail !== null ? { assigneeEmail } : {}),
+    ...(sortOrder !== undefined ? { sortOrder } : {}),
     createdAt: raw.createdAt,
     updatedAt: raw.updatedAt,
     completedAt,

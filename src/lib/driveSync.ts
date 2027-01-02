@@ -540,6 +540,7 @@ function tasksSemanticallyEqual(a: Task, b: Task): boolean {
     a.priority === b.priority &&
     (a.dueDate ?? null) === (b.dueDate ?? null) &&
     (a.assigneeEmail ?? null) === (b.assigneeEmail ?? null) &&
+    (a.sortOrder ?? null) === (b.sortOrder ?? null) &&
     (a.completedAt ?? null) === (b.completedAt ?? null) &&
     (a.archivedAt ?? null) === (b.archivedAt ?? null) &&
     (a.deletedAt ?? null) === (b.deletedAt ?? null) &&

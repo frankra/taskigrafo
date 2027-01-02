@@ -85,6 +85,7 @@ export const DEFAULT_SETTINGS: AppSettings = {
   viewMode: 'graph',
   theme: 'light',
   fabPosition: 'right',
+  hideToasts: false,
   autoArchiveCompletedRoots: true,
   autoArchiveCompletedSubtasks: false,
   reuseArchivedTasks: false,

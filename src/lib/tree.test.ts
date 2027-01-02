@@ -51,12 +51,19 @@ describe('compareTasks (priority sorting & tie-breaking)', () => {
     expect(tasks.sort(compareTasks).map((t) => t.id)).toEqual(['early', 'late', 'undated']);
   });
 
-  it('breaks priority and dueDate ties by createdAt ascending', () => {
+  it('breaks priority and dueDate ties by manual sortOrder, then createdAt ascending', () => {
     const tasks = [
       makeTask({ id: 'b', priority: 'medium', dueDate: '2026-12-25', createdAt: 200 }),
       makeTask({ id: 'a', priority: 'medium', dueDate: '2026-12-25', createdAt: 100 }),
+      makeTask({
+        id: 'manual-top',
+        priority: 'medium',
+        dueDate: '2026-12-25',
+        createdAt: 500,
+        sortOrder: 50,
+      }),
     ];
-    expect(tasks.sort(compareTasks).map((t) => t.id)).toEqual(['a', 'b']);
+    expect(tasks.sort(compareTasks).map((t) => t.id)).toEqual(['manual-top', 'a', 'b']);
   });
 });
 

@@ -110,6 +110,8 @@ export interface TaskInput {
   dueDate: string | null;
   parentId: string | null;
   assigneeEmail?: string | null;
+  /** 'top' places the new task at the top of its priority/dueDate sibling group */
+  insertAt?: 'top' | 'bottom';
 }
 
 interface HistoryEntry {
@@ -153,6 +155,8 @@ export function useTaskStore() {
   const listsRef = useRef<TaskList[]>(lists);
   const [loaded, setLoaded] = useState(false);
   const [settings, setSettings] = useState<AppSettings>(DEFAULT_SETTINGS);
+  const settingsRef = useRef<AppSettings>(DEFAULT_SETTINGS);
+  settingsRef.current = settings;
   const activeListIdRef = useRef<string>(DEFAULT_LIST_ID);
   const [syncMeta, setSyncMeta] = useState<SyncMeta>(DEFAULT_SYNC_META);
   const syncMetaRef = useRef<SyncMeta>(DEFAULT_SYNC_META);
@@ -180,19 +184,26 @@ export function useTaskStore() {
   const [searchQuery, setSearchQuery] = useState('');
   const [toasts, setToasts] = useState<ToastMessage[]>([]);
   const toastCounter = useRef(0);
+  const toastTimersRef = useRef<Map<number, { timerId: number; remainingMs: number; startedAt: number }>>(
+    new Map(),
+  );
+  const toastsPausedRef = useRef(false);
   const undoStackRef = useRef<HistoryEntry[]>([]);
   const redoStackRef = useRef<HistoryEntry[]>([]);
   const historyCounterRef = useRef(0);
+  const [historyVersion, setHistoryVersion] = useState(0);
 
   const clearHistory = useCallback(() => {
     undoStackRef.current = [];
     redoStackRef.current = [];
+    setHistoryVersion((v) => v + 1);
   }, []);
 
   const pushHistory = useCallback((entry: Omit<HistoryEntry, 'id'>): number => {
     const id = ++historyCounterRef.current;
     undoStackRef.current = [...undoStackRef.current.slice(-(MAX_HISTORY_ENTRIES - 1)), { ...entry, id }];
     redoStackRef.current = [];
+    setHistoryVersion((v) => v + 1);
     return id;
   }, []);
 
@@ -229,29 +240,93 @@ export function useTaskStore() {
     [],
   );
 
+  const dismissToast = useCallback((id: number) => {
+    const timer = toastTimersRef.current.get(id);
+    if (timer) {
+      window.clearTimeout(timer.timerId);
+      toastTimersRef.current.delete(id);
+    }
+    setToasts((prev) => prev.filter((t) => t.id !== id));
+  }, []);
+
+  const clearAllToasts = useCallback(() => {
+    for (const timer of toastTimersRef.current.values()) {
+      window.clearTimeout(timer.timerId);
+    }
+    toastTimersRef.current.clear();
+    setToasts([]);
+  }, []);
+
+  const scheduleToastDismiss = useCallback(
+    (id: number, durationMs: number) => {
+      const existing = toastTimersRef.current.get(id);
+      if (existing) window.clearTimeout(existing.timerId);
+      if (toastsPausedRef.current) {
+        toastTimersRef.current.set(id, {
+          timerId: 0,
+          remainingMs: durationMs,
+          startedAt: Date.now(),
+        });
+        return;
+      }
+      const timerId = window.setTimeout(() => {
+        toastTimersRef.current.delete(id);
+        setToasts((prev) => prev.filter((t) => t.id !== id));
+      }, durationMs);
+      toastTimersRef.current.set(id, {
+        timerId,
+        remainingMs: durationMs,
+        startedAt: Date.now(),
+      });
+    },
+    [],
+  );
+
+  const setToastsPaused = useCallback(
+    (paused: boolean) => {
+      if (toastsPausedRef.current === paused) return;
+      toastsPausedRef.current = paused;
+      const now = Date.now();
+      if (paused) {
+        for (const [id, entry] of toastTimersRef.current.entries()) {
+          if (entry.timerId) window.clearTimeout(entry.timerId);
+          const elapsed = now - entry.startedAt;
+          toastTimersRef.current.set(id, {
+            timerId: 0,
+            remainingMs: Math.max(2500, entry.remainingMs - elapsed),
+            startedAt: now,
+          });
+        }
+      } else {
+        for (const [id, entry] of toastTimersRef.current.entries()) {
+          scheduleToastDismiss(id, entry.remainingMs);
+        }
+      }
+    },
+    [scheduleToastDismiss],
+  );
+
   const pushToast = useCallback(
     (
       message: string,
       tone: ToastMessage['tone'] = 'info',
       options?: { action?: ToastMessage['action']; durationMs?: number },
     ) => {
+      // Respect user preference to hide info/success toasts (always keep warnings & errors)
+      if (settingsRef.current.hideToasts && (tone === 'info' || tone === 'success')) {
+        return -1;
+      }
       const id = ++toastCounter.current;
       const durationMs = options?.durationMs ?? 3600;
       setToasts((prev) => [
-        ...prev.slice(-2),
+        ...prev.slice(-5),
         { id, message, tone, action: options?.action },
       ]);
-      window.setTimeout(() => {
-        setToasts((prev) => prev.filter((t) => t.id !== id));
-      }, durationMs);
+      scheduleToastDismiss(id, durationMs);
       return id;
     },
-    [],
+    [scheduleToastDismiss],
   );
-
-  const dismissToast = useCallback((id: number) => {
-    setToasts((prev) => prev.filter((t) => t.id !== id));
-  }, []);
 
   // Load persisted IndexedDB data on startup
   useEffect(() => {
@@ -502,6 +577,16 @@ export function useTaskStore() {
     [applyTasksUpdate, bumpLocalRevision, enqueueTaskWrite, nextMutationTimestamp],
   );
 
+  const canUndo = useMemo(() => {
+    void historyVersion;
+    return !isActiveListReadOnly && undoStackRef.current.some((e) => e.listId === activeListId);
+  }, [activeListId, historyVersion, isActiveListReadOnly]);
+
+  const canRedo = useMemo(() => {
+    void historyVersion;
+    return !isActiveListReadOnly && redoStackRef.current.some((e) => e.listId === activeListId);
+  }, [activeListId, historyVersion, isActiveListReadOnly]);
+
   const undoHistoryEntryById = useCallback(
     async (entryId: number, successMessage?: string) => {
       const idx = undoStackRef.current.findIndex((e) => e.id === entryId);
@@ -514,6 +599,7 @@ export function useTaskStore() {
       }
       await restoreTaskRecords(entry.before, entry.listId, entry.expandOnUndo);
       redoStackRef.current = [...redoStackRef.current.slice(-(MAX_HISTORY_ENTRIES - 1)), entry];
+      setHistoryVersion((v) => v + 1);
       pushToast(successMessage ?? `Undid ${entry.label}.`, 'info');
     },
     [pushToast, restoreTaskRecords],
@@ -537,6 +623,7 @@ export function useTaskStore() {
     const [entry] = stack.splice(targetIdx, 1);
     await restoreTaskRecords(entry.before, entry.listId, entry.expandOnUndo);
     redoStackRef.current = [...redoStackRef.current.slice(-(MAX_HISTORY_ENTRIES - 1)), entry];
+    setHistoryVersion((v) => v + 1);
     pushToast(`Undid ${entry.label}.`, 'info');
   }, [pushToast, restoreTaskRecords]);
 
@@ -558,6 +645,7 @@ export function useTaskStore() {
     const [entry] = stack.splice(targetIdx, 1);
     await restoreTaskRecords(entry.after, entry.listId, entry.expandOnRedo);
     undoStackRef.current = [...undoStackRef.current.slice(-(MAX_HISTORY_ENTRIES - 1)), entry];
+    setHistoryVersion((v) => v + 1);
     pushToast(`Redid ${entry.label}.`, 'info');
   }, [pushToast, restoreTaskRecords]);
 
@@ -571,6 +659,24 @@ export function useTaskStore() {
         throw new Error('Read-only list');
       }
       const now = nextMutationTimestamp();
+      let sortOrder: number | undefined;
+      if (input.insertAt === 'top') {
+        const siblings = tasksRef.current.filter(
+          (t) =>
+            t.deletedAt === null &&
+            t.archivedAt == null &&
+            (t.listId ?? DEFAULT_LIST_ID) === targetListId &&
+            t.parentId === input.parentId,
+        );
+        if (siblings.length > 0) {
+          let minOrder = Infinity;
+          for (const s of siblings) {
+            const ord = s.sortOrder ?? s.createdAt;
+            if (ord < minOrder) minOrder = ord;
+          }
+          sortOrder = minOrder - 1000;
+        }
+      }
       const newTask: Task = {
         id: generateId(),
         listId: targetListId,
@@ -581,6 +687,7 @@ export function useTaskStore() {
         priority: input.priority,
         dueDate: input.dueDate || null,
         assigneeEmail: input.assigneeEmail ? input.assigneeEmail.trim().toLowerCase() : null,
+        ...(sortOrder !== undefined ? { sortOrder } : {}),
         createdAt: now,
         updatedAt: now,
         completedAt: null,
@@ -1045,6 +1152,118 @@ export function useTaskStore() {
     ],
   );
 
+  /**
+   * Persist manual sibling ordering (and optional reparenting) within the task's
+   * priority & dueDate group so the user's chosen order survives reloads, view switches, and sync.
+   */
+  const reorderTask = useCallback(
+    async (taskId: string, newParentId: string | null, orderedGroupIds: string[]) => {
+      const currentLiveMap = buildLiveTaskMap(tasksRef.current);
+      const existing = currentLiveMap.get(taskId);
+      if (!existing) return;
+
+      const ownerListId = existing.listId ?? activeListIdRef.current;
+      const ownerList = listsRef.current.find((l) => l.id === ownerListId);
+      if (ownerList?.role === 'reader') {
+        pushToast('This shared list is view-only.', 'warning');
+        return;
+      }
+
+      if (wouldCreateCycle(taskId, newParentId, currentLiveMap)) {
+        pushToast('Cannot move a task inside its own subtask.', 'warning');
+        return;
+      }
+
+      const parentChanged = existing.parentId !== newParentId;
+      const now = nextMutationTimestamp();
+
+      // Re-index all tasks in the same (priority, dueDate) sibling group cleanly with 1000-unit steps
+      const previousRecords: Task[] = [];
+      const updatedRecords: Task[] = [];
+      const seenIds = new Set<string>();
+      let orderCursor = 1000;
+
+      for (const id of orderedGroupIds) {
+        if (seenIds.has(id)) continue;
+        seenIds.add(id);
+        const rec = currentLiveMap.get(id);
+        if (!rec) continue;
+        const nextParent = id === taskId ? newParentId : rec.parentId;
+        const nextOrder = orderCursor;
+        orderCursor += 1000;
+        if (rec.parentId !== nextParent || rec.sortOrder !== nextOrder) {
+          previousRecords.push({ ...rec });
+          updatedRecords.push({
+            ...rec,
+            parentId: nextParent,
+            sortOrder: nextOrder,
+            updatedAt: now,
+          });
+        }
+      }
+
+      if (updatedRecords.length === 0) return;
+
+      const byId = new Map(updatedRecords.map((r) => [r.id, r]));
+      applyTasksUpdate((prev) => prev.map((t) => byId.get(t.id) ?? t));
+      await enqueueTaskWrite(() => putTasks(updatedRecords));
+      await bumpLocalRevision(ownerListId);
+
+      const shortTask = truncateTitle(existing.title, 28);
+      const entryId = pushHistory({
+        listId: ownerListId,
+        label: parentChanged ? `move “${shortTask}”` : `reorder “${shortTask}”`,
+        before: previousRecords,
+        after: updatedRecords,
+        expandOnUndo: existing.parentId,
+        expandOnRedo: newParentId,
+      });
+
+      if (newParentId) {
+        setCollapsedIds((prev) => {
+          if (!prev.has(newParentId)) return prev;
+          const next = new Set(prev);
+          next.delete(newParentId);
+          return next;
+        });
+      }
+
+      if (parentChanged) {
+        const targetParent = newParentId ? currentLiveMap.get(newParentId) : null;
+        const shortParent = targetParent ? truncateTitle(targetParent.title, 28) : null;
+        const message = shortParent
+          ? `Moved “${shortTask}” under “${shortParent}”.`
+          : `Moved “${shortTask}” to root.`;
+        let toastId: number | null = null;
+        toastId = pushToast(message, 'info', {
+          durationMs: 8000,
+          action: {
+            label: 'Undo',
+            onClick: () => {
+              if (toastId !== null) dismissToast(toastId);
+              void undoHistoryEntryById(entryId, `Moved “${shortTask}” back.`);
+            },
+          },
+        });
+        trackEvent(
+          settingsRef.current.viewMode === 'graph'
+            ? 'task/reparented/graph'
+            : 'task/reparented/list',
+        );
+      }
+    },
+    [
+      applyTasksUpdate,
+      bumpLocalRevision,
+      dismissToast,
+      enqueueTaskWrite,
+      nextMutationTimestamp,
+      pushHistory,
+      pushToast,
+      undoHistoryEntryById,
+    ],
+  );
+
   const deleteTaskWithStrategy = useCallback(
     async (taskId: string, strategy: DeleteSubtreeStrategy['mode']) => {
       const currentLiveMap = buildLiveTaskMap(tasksRef.current);
@@ -1195,10 +1414,14 @@ export function useTaskStore() {
     [settings],
   );
 
-  // Sync theme class on <html> and mirror in localStorage for flash-free startup
+  // Sync theme class on <html>, mirror in localStorage, and update mobile theme-color meta tag
   useEffect(() => {
     const isDark = settings.theme === 'dark';
     document.documentElement.classList.toggle('dark', isDark);
+    const meta = document.querySelector('meta[name="theme-color"]');
+    if (meta) {
+      meta.setAttribute('content', isDark ? '#0f172a' : '#ffffff');
+    }
     try {
       localStorage.setItem('taskgraph-theme', settings.theme);
     } catch {
@@ -1228,6 +1451,16 @@ export function useTaskStore() {
     },
     [settings],
   );
+
+  const toggleHideToasts = useCallback(async () => {
+    const nextHide = !settings.hideToasts;
+    const next = { ...settings, hideToasts: nextHide };
+    setSettings(next);
+    await saveSettings(next);
+    if (nextHide) {
+      clearAllToasts();
+    }
+  }, [clearAllToasts, settings]);
 
   const toggleAutoArchiveCompletedRoots = useCallback(async () => {
     const next = {
@@ -2595,6 +2828,8 @@ export function useTaskStore() {
     setSearchQuery,
     toasts,
     dismissToast,
+    clearAllToasts,
+    setToastsPaused,
     selectList,
     createList,
     renameList,
@@ -2610,7 +2845,10 @@ export function useTaskStore() {
     unarchiveTask,
     reuseArchivedTask,
     reparentTask,
+    reorderTask,
     deleteTaskWithStrategy,
+    canUndo,
+    canRedo,
     undo,
     redo,
     toggleCollapse,
@@ -2620,6 +2858,7 @@ export function useTaskStore() {
     setTheme,
     toggleTheme,
     setFabPosition,
+    toggleHideToasts,
     toggleAutoArchiveCompletedRoots,
     toggleAutoArchiveCompletedSubtasks,
     toggleReuseArchivedTasks,

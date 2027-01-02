@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from 'react';
-import { Eye, Plus, X } from 'lucide-react';
+import { Eye, Plus } from 'lucide-react';
 import { DeleteModal } from './components/DeleteModal';
 import { GraphView } from './components/GraphView';
 import { Header } from './components/Header';
@@ -8,6 +8,7 @@ import { ListView } from './components/ListView';
 import { SettingsModal } from './components/SettingsModal';
 import { SyncSessionModal } from './components/SyncSessionModal';
 import { TaskModal } from './components/TaskModal';
+import { ToastStack } from './components/ToastStack';
 import { useTaskStore } from './hooks/useTaskStore';
 import { trackEvent } from './lib/telemetry';
 import { getSubtreeStats, getVisibleTaskIdsForSearch } from './lib/tree';
@@ -231,6 +232,10 @@ export function App() {
         onSyncBadgeClick={handleSyncBadgeClick}
         onOpenSettings={() => setSettingsOpen(true)}
         onAddRootTask={() => openCreateModal(null)}
+        canUndo={store.canUndo}
+        canRedo={store.canRedo}
+        onUndo={() => void store.undo()}
+        onRedo={() => void store.redo()}
         totalTasks={store.metrics.totalLive}
         overdueCount={store.metrics.overdue}
       />
@@ -259,6 +264,10 @@ export function App() {
             onAddSubtask={openCreateModal}
             onEditTask={openEditModal}
             onRequestDelete={handleRequestDelete}
+            canUndo={store.canUndo}
+            canRedo={store.canRedo}
+            onUndo={() => void store.undo()}
+            onRedo={() => void store.redo()}
           />
         ) : (
           <ListView
@@ -281,15 +290,20 @@ export function App() {
               return store.reuseArchivedTask(taskId, { parentId });
             }}
             onToggleCollapse={store.toggleCollapse}
-            onReparentTask={(id, newParentId) => store.reparentTask(id, newParentId)}
-            onExpandAll={store.expandAll}
-            onCollapseAll={store.collapseAllParents}
-            onQuickCreate={async (title, parentId) => {
+            onReorderTask={(id, newParentId, orderedGroupIds) =>
+              store.reorderTask(id, newParentId, orderedGroupIds)
+            }
+            canUndo={store.canUndo}
+            canRedo={store.canRedo}
+            onUndo={() => void store.undo()}
+            onRedo={() => void store.redo()}
+            onQuickCreate={async (title, parentId, insertAt) => {
               return store.createTask({
                 title,
                 priority: 'none',
                 dueDate: null,
                 parentId,
+                insertAt,
               });
             }}
             onEditTask={openEditModal}
@@ -379,6 +393,7 @@ export function App() {
         onSetSyncIntervalSeconds={(sec) => void store.setSyncIntervalSeconds(sec)}
         onSetTheme={(theme) => void store.setTheme(theme)}
         onSetFabPosition={(pos) => void store.setFabPosition(pos)}
+        onToggleHideToasts={() => void store.toggleHideToasts()}
         onExportJson={store.exportSnapshotJson}
         onImportJson={store.importSnapshotJson}
         onLoadSampleData={store.loadSampleData}
@@ -418,52 +433,13 @@ export function App() {
         </button>
       )}
 
-      {/* Toast stack (bottom-center on mobile for thumb access, top-right on desktop) */}
-      {store.toasts.length > 0 && (
-        <div
-          aria-live="polite"
-          className="pointer-events-none fixed inset-x-4 bottom-20 z-50 flex flex-col items-center gap-2 sm:inset-x-auto sm:top-16 sm:right-4 sm:bottom-auto sm:items-end"
-        >
-          {store.toasts.map((toast) => {
-            const toneClasses =
-              toast.tone === 'success'
-                ? 'border-emerald-200 bg-emerald-50 text-emerald-900 dark:border-emerald-800 dark:bg-emerald-950/90 dark:text-emerald-200'
-                : toast.tone === 'warning'
-                  ? 'border-amber-200 bg-amber-50 text-amber-900 dark:border-amber-800 dark:bg-amber-950/90 dark:text-amber-200'
-                  : toast.tone === 'error'
-                    ? 'border-rose-200 bg-rose-50 text-rose-900 dark:border-rose-800 dark:bg-rose-950/90 dark:text-rose-200'
-                    : 'border-slate-200 bg-white text-slate-800 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-100';
-
-            return (
-              <div
-                key={toast.id}
-                className={`pointer-events-auto flex w-full max-w-sm items-center justify-between gap-3 rounded-xl border px-3.5 py-2.5 text-xs font-medium shadow-lg sm:w-auto sm:py-2 ${toneClasses}`}
-              >
-                <span>{toast.message}</span>
-                <div className="flex shrink-0 items-center gap-1.5">
-                  {toast.action && (
-                    <button
-                      type="button"
-                      onClick={toast.action.onClick}
-                      className="rounded-lg bg-indigo-600 px-2.5 py-1 text-xs font-semibold text-white transition-colors hover:bg-indigo-700 dark:bg-indigo-500 dark:hover:bg-indigo-400 cursor-pointer"
-                    >
-                      {toast.action.label}
-                    </button>
-                  )}
-                  <button
-                    type="button"
-                    onClick={() => store.dismissToast(toast.id)}
-                    aria-label="Dismiss notification"
-                    className="rounded p-0.5 opacity-60 hover:opacity-100 cursor-pointer"
-                  >
-                    <X className="h-3.5 w-3.5" />
-                  </button>
-                </div>
-              </div>
-            );
-          })}
-        </div>
-      )}
+      {/* Stacked bottom notifications (click to unstack and pick which action to undo) */}
+      <ToastStack
+        toasts={store.toasts}
+        onDismiss={store.dismissToast}
+        onClearAll={store.clearAllToasts}
+        onPauseChange={store.setToastsPaused}
+      />
     </div>
   );
 }

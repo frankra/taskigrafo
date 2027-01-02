@@ -86,10 +86,11 @@ export function formatDueDate(dueDate: string | null, now: Date = new Date()): s
 }
 
 /**
- * Deterministic sibling comparator (spec §5C):
+ * Deterministic sibling comparator:
  * 1. Priority rank: high > medium > low > none
  * 2. Due date tie-breaker: earliest first; undated tasks sort after dated tasks
- * 3. Stable fallback: createdAt ascending, then id ascending
+ * 3. Manual sortOrder (falls back to createdAt ascending for legacy/unordered tasks)
+ * 4. Stable fallback: createdAt ascending, then id ascending
  */
 export function compareTasks(a: Task, b: Task): number {
   const rankDiff = PRIORITY_RANK[a.priority] - PRIORITY_RANK[b.priority];
@@ -105,6 +106,10 @@ export function compareTasks(a: Task, b: Task): number {
   } else if (!aDue && bDue) {
     return 1;
   }
+
+  const aOrder = a.sortOrder ?? a.createdAt;
+  const bOrder = b.sortOrder ?? b.createdAt;
+  if (aOrder !== bOrder) return aOrder - bOrder;
 
   const createdDiff = a.createdAt - b.createdAt;
   if (createdDiff !== 0) return createdDiff;

@@ -193,4 +193,17 @@ describe('validation', () => {
       }),
     ).toThrow(/listSettings/i);
   });
+
+  it('validates and preserves manual sortOrder on tasks', () => {
+    const res = validateSnapshotObject({
+      tasks: [makeTask({ id: 't1', sortOrder: -1000 })],
+    });
+    expect(res.snapshot.tasks[0].sortOrder).toBe(-1000);
+
+    expect(() =>
+      validateSnapshotObject({
+        tasks: [{ ...makeTask(), sortOrder: 'first' as unknown as number }],
+      }),
+    ).toThrow(/sortOrder/i);
+  });
 });

@@ -6,14 +6,14 @@ import {
   Check,
   ChevronDown,
   ChevronRight,
-  ChevronsDownUp,
-  ChevronsUpDown,
   Command,
   CornerDownRight,
   Edit3,
   GripVertical,
   Plus,
+  Redo2,
   Trash2,
+  Undo2,
   X,
 } from 'lucide-react';
 import {
@@ -45,10 +45,20 @@ interface ListViewProps {
   onUnarchiveTask: (taskId: string) => void;
   onReuseArchivedTask: (taskId: string, parentId: string | null) => Promise<Task | null | void>;
   onToggleCollapse: (taskId: string) => void;
-  onReparentTask: (taskId: string, newParentId: string | null) => Promise<void>;
-  onExpandAll: () => void;
-  onCollapseAll: () => void;
-  onQuickCreate: (title: string, parentId: string | null) => Promise<Task | null | void>;
+  onReorderTask: (
+    taskId: string,
+    newParentId: string | null,
+    orderedGroupIds: string[],
+  ) => Promise<void>;
+  canUndo: boolean;
+  canRedo: boolean;
+  onUndo: () => void;
+  onRedo: () => void;
+  onQuickCreate: (
+    title: string,
+    parentId: string | null,
+    insertAt?: 'top' | 'bottom',
+  ) => Promise<Task | null | void>;
   onEditTask: (task: Task) => void;
   onRequestDelete: (task: Task) => void;
 }
@@ -123,9 +133,11 @@ export function ListView({
   onUnarchiveTask,
   onReuseArchivedTask,
   onToggleCollapse,
-  onReparentTask,
-  onExpandAll,
-  onCollapseAll,
+  onReorderTask,
+  canUndo,
+  canRedo,
+  onUndo,
+  onRedo,
   onQuickCreate,
   onEditTask,
   onRequestDelete,
@@ -149,12 +161,6 @@ export function ListView({
     return map;
   }, [collaborators]);
 
-  /**
-   * Session-only sibling order overrides created by drag-and-drop.
-   * Cleared automatically when switching to Graph view and back to List view,
-   * which re-sorts everything strictly by priority, due date, and createdAt.
-   */
-  const [manualSiblingOrder, setManualSiblingOrder] = useState<Record<string, string[]>>({});
   const [drag, setDrag] = useState<DragState | null>(null);
   const rowRefs = useRef<Map<string, HTMLDivElement>>(new Map());
   const dragRef = useRef<DragState | null>(null);
@@ -179,22 +185,9 @@ export function ListView({
     const visited = new Set<string>();
     const isVisible = (taskId: string) => visibleTaskIds === null || visibleTaskIds.has(taskId);
 
-    function getOrderedChildren(parentId: string | null): Task[] {
-      const base = childrenMap.get(parentId) ?? [];
-      const key = parentId ?? '__root__';
-      const customOrder = manualSiblingOrder[key];
-      if (!customOrder || customOrder.length === 0) return base;
-
-      const orderIdx = new Map(customOrder.map((id, idx) => [id, idx]));
-      return [...base].sort((a, b) => {
-        const ia = orderIdx.get(a.id);
-        const ib = orderIdx.get(b.id);
-        if (ia !== undefined && ib !== undefined) return ia - ib;
-        if (ia !== undefined) return -1;
-        if (ib !== undefined) return 1;
-        return 0;
-      });
-    }
+    const getOrderedChildren = (parentId: string | null): Task[] => {
+      return childrenMap.get(parentId) ?? [];
+    };
 
     const roots = getOrderedChildren(null);
     const stack: { task: Task; depth: number }[] = [];
@@ -228,7 +221,7 @@ export function ListView({
     }
 
     return out;
-  }, [childrenMap, collapsedIds, manualSiblingOrder, visibleTaskIds]);
+  }, [childrenMap, collapsedIds, visibleTaskIds]);
 
   const archivedRoots = useMemo(() => {
     const roots = [...(archivedChildrenMap.get(null) ?? [])];
@@ -404,7 +397,7 @@ export function ListView({
     setInlineSuggestionsDismissed(false);
     setInlineHighlightedIdx(-1);
     if (parentId && trimmed) {
-      await onQuickCreate(trimmed, parentId);
+      await onQuickCreate(trimmed, parentId, 'top');
       focusTaskWhenReady(parentId);
     }
   };
@@ -604,26 +597,27 @@ export function ListView({
 
       const { targetParentId, dropIndex } = finalDrag;
 
-      // Compute new sibling order within targetParentId
-      const currentTargetSiblings = (childrenMap.get(targetParentId) ?? []).map((t) => t.id);
-      const orderKey = targetParentId ?? '__root__';
-      const existingCustom = manualSiblingOrder[orderKey];
-      const siblingIds = existingCustom
-        ? [
-            ...existingCustom.filter((id) => currentTargetSiblings.includes(id)),
-            ...currentTargetSiblings.filter((id) => !existingCustom.includes(id)),
-          ]
-        : [...currentTargetSiblings];
+      // Persist manual order within the dragged task's (priority, dueDate) sibling group
+      const sameGroupSiblings = (childrenMap.get(targetParentId) ?? [])
+        .filter(
+          (t) =>
+            t.id !== finalDrag.taskId &&
+            t.priority === draggedTask.priority &&
+            (t.dueDate ?? null) === (draggedTask.dueDate ?? null),
+        )
+        .map((t) => t.id);
 
-      const filteredSiblings = siblingIds.filter((id) => id !== finalDrag.taskId);
-
-      // Find the row right after dropIndex that belongs to targetParentId
-      let insertIdx = filteredSiblings.length;
+      // Find the first sibling in the same (priority, dueDate) group at or after dropIndex
+      let insertIdx = sameGroupSiblings.length;
       for (let i = dropIndex; i < rows.length; i++) {
         const r = rows[i];
         if (r.task.id === finalDrag.taskId) continue;
-        if (r.task.parentId === targetParentId) {
-          const foundIdx = filteredSiblings.indexOf(r.task.id);
+        if (
+          r.task.parentId === targetParentId &&
+          r.task.priority === draggedTask.priority &&
+          (r.task.dueDate ?? null) === (draggedTask.dueDate ?? null)
+        ) {
+          const foundIdx = sameGroupSiblings.indexOf(r.task.id);
           if (foundIdx !== -1) {
             insertIdx = foundIdx;
             break;
@@ -631,15 +625,24 @@ export function ListView({
         }
       }
 
-      filteredSiblings.splice(insertIdx, 0, finalDrag.taskId);
-      setManualSiblingOrder((prev) => ({
-        ...prev,
-        [orderKey]: filteredSiblings,
-      }));
+      const nextGroupOrder = [...sameGroupSiblings];
+      nextGroupOrder.splice(insertIdx, 0, finalDrag.taskId);
 
-      // Persist reparenting to IndexedDB if the parent changed
-      if (draggedTask.parentId !== targetParentId) {
-        void onReparentTask(finalDrag.taskId, targetParentId);
+      // Skip no-op if parent and group order are unchanged
+      const currentGroupOrder = (childrenMap.get(targetParentId) ?? [])
+        .filter(
+          (t) =>
+            t.priority === draggedTask.priority &&
+            (t.dueDate ?? null) === (draggedTask.dueDate ?? null),
+        )
+        .map((t) => t.id);
+      const orderChanged =
+        draggedTask.parentId !== targetParentId ||
+        currentGroupOrder.length !== nextGroupOrder.length ||
+        currentGroupOrder.some((id, idx) => id !== nextGroupOrder[idx]);
+
+      if (orderChanged) {
+        void onReorderTask(finalDrag.taskId, targetParentId, nextGroupOrder);
       }
     };
 
@@ -701,27 +704,31 @@ export function ListView({
       {/* Toolbar (hidden on mobile to reclaim vertical space for the task list) */}
       <div className="hidden flex-wrap items-center justify-between gap-2 border-b border-slate-200/80 bg-white px-4 py-2 text-xs dark:border-slate-800 dark:bg-slate-900 sm:flex">
         <span className="font-medium text-slate-500 dark:text-slate-400">
-          {Object.keys(manualSiblingOrder).length > 0
-            ? 'Custom order · switch to Graph & back to re-sort'
-            : 'Sorted by priority, then due date · drag handle to reorder or nest'}
+          Sorted by priority &amp; due date · drag handle to reorder or nest
         </span>
 
         <div className="flex items-center gap-1">
           <button
             type="button"
-            onClick={onExpandAll}
-            className="inline-flex items-center gap-1 rounded-md px-2 py-1 text-[11px] font-medium text-slate-600 hover:bg-slate-100 dark:text-slate-300 dark:hover:bg-slate-800 cursor-pointer"
+            disabled={!canUndo}
+            onClick={onUndo}
+            title="Undo (Ctrl/Cmd+Z)"
+            aria-label="Undo"
+            className="inline-flex items-center gap-1 rounded-md px-2 py-1 text-[11px] font-medium text-slate-600 hover:bg-slate-100 disabled:opacity-35 dark:text-slate-300 dark:hover:bg-slate-800 cursor-pointer disabled:cursor-default"
           >
-            <ChevronsUpDown className="h-3.5 w-3.5" />
-            Expand
+            <Undo2 className="h-3.5 w-3.5" />
+            Undo
           </button>
           <button
             type="button"
-            onClick={onCollapseAll}
-            className="inline-flex items-center gap-1 rounded-md px-2 py-1 text-[11px] font-medium text-slate-600 hover:bg-slate-100 dark:text-slate-300 dark:hover:bg-slate-800 cursor-pointer"
+            disabled={!canRedo}
+            onClick={onRedo}
+            title="Redo (Ctrl/Cmd+Y)"
+            aria-label="Redo"
+            className="inline-flex items-center gap-1 rounded-md px-2 py-1 text-[11px] font-medium text-slate-600 hover:bg-slate-100 disabled:opacity-35 dark:text-slate-300 dark:hover:bg-slate-800 cursor-pointer disabled:cursor-default"
           >
-            <ChevronsDownUp className="h-3.5 w-3.5" />
-            Collapse
+            <Redo2 className="h-3.5 w-3.5" />
+            Redo
           </button>
         </div>
       </div>

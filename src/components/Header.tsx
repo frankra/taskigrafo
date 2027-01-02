@@ -1,4 +1,5 @@
-import { GitFork, ListTree, Plus, Search, Settings, X } from 'lucide-react';
+import { useEffect, useRef, useState } from 'react';
+import { GitFork, ListTree, Plus, Redo2, Search, Settings, Undo2, X } from 'lucide-react';
 import type { SyncStatusKind, TaskList, ViewMode } from '../types/task';
 import { ListSwitcher } from './ListSwitcher';
 import { SyncBadge } from './SyncBadge';
@@ -27,6 +28,10 @@ interface HeaderProps {
   onSyncBadgeClick: () => void;
   onOpenSettings: () => void;
   onAddRootTask: () => void;
+  canUndo: boolean;
+  canRedo: boolean;
+  onUndo: () => void;
+  onRedo: () => void;
   totalTasks: number;
   overdueCount: number;
 }
@@ -58,11 +63,24 @@ export function Header({
   onSyncBadgeClick,
   onOpenSettings,
   onAddRootTask,
+  canUndo,
+  canRedo,
+  onUndo,
+  onRedo,
   totalTasks,
   overdueCount,
 }: HeaderProps) {
+  const [mobileSearchExpanded, setMobileSearchExpanded] = useState(false);
+  const mobileSearchInputRef = useRef<HTMLInputElement>(null);
+
+  useEffect(() => {
+    if (mobileSearchExpanded) {
+      window.setTimeout(() => mobileSearchInputRef.current?.focus(), 10);
+    }
+  }, [mobileSearchExpanded]);
+
   return (
-    <header className="relative z-20 border-b border-slate-200/80 bg-white/95 px-3 py-2 backdrop-blur dark:border-slate-800 dark:bg-slate-900/95 sm:px-5 sm:py-2.5">
+    <header className="relative z-20 border-b border-slate-200/80 bg-white px-3 pt-[max(0.5rem,env(safe-area-inset-top))] pb-2 dark:border-slate-800 dark:bg-slate-900 sm:px-5 sm:py-2.5">
       {/* Mobile Header (< sm): Row 1 [icon | toggle | sync-icon + settings], Row 2 [filter] */}
       <div className="flex flex-col gap-2 sm:hidden">
         <div className="grid grid-cols-[1fr_auto_1fr] items-center gap-2">
@@ -132,8 +150,8 @@ export function Header({
           </div>
         </div>
 
-        {/* Row 2: Compact Lists dropdown + Filter tasks input */}
-        <div className="flex items-center gap-2">
+        {/* Row 2: Compact Lists dropdown + expandable Search + Undo/Redo */}
+        <div className="flex items-center gap-1.5">
           <ListSwitcher
             lists={lists}
             activeListId={activeListId}
@@ -146,27 +164,89 @@ export function Header({
             onJoinSharedList={onJoinSharedList}
             compact
           />
-          <div className="relative min-w-0 flex-1">
-            <Search className="pointer-events-none absolute top-1/2 left-2.5 h-3.5 w-3.5 -translate-y-1/2 text-slate-400" />
-            <input
-              type="text"
-              value={searchQuery}
-              onChange={(e) => onSearchChange(e.target.value)}
-              placeholder="Filter tasks..."
-              aria-label="Filter tasks"
-              className={SEARCH_INPUT_CLASS}
-            />
-            {searchQuery && (
+
+          {mobileSearchExpanded ? (
+            <div className="relative min-w-0 flex-1">
+              <Search className="pointer-events-none absolute top-1/2 left-2.5 h-3.5 w-3.5 -translate-y-1/2 text-indigo-500 dark:text-indigo-400" />
+              <input
+                ref={mobileSearchInputRef}
+                type="text"
+                value={searchQuery}
+                onChange={(e) => onSearchChange(e.target.value)}
+                onBlur={() => setMobileSearchExpanded(false)}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter' || e.key === 'Escape') {
+                    e.currentTarget.blur();
+                  }
+                }}
+                placeholder="Filter tasks..."
+                aria-label="Filter tasks"
+                className={SEARCH_INPUT_CLASS}
+              />
+              {searchQuery && (
+                <button
+                  type="button"
+                  onMouseDown={(e) => e.preventDefault()}
+                  onClick={() => onSearchChange('')}
+                  aria-label="Clear search"
+                  className="absolute top-1/2 right-2 -translate-y-1/2 text-slate-400 hover:text-slate-700 dark:hover:text-slate-200 cursor-pointer"
+                >
+                  <X className="h-3.5 w-3.5" />
+                </button>
+              )}
+            </div>
+          ) : (
+            <div className="ml-auto flex min-w-0 items-center gap-1.5">
+              <div className="flex min-w-0 items-center">
+                <button
+                  type="button"
+                  onClick={() => setMobileSearchExpanded(true)}
+                  aria-label={searchQuery ? `Filter active: ${searchQuery}` : 'Filter tasks'}
+                  title="Filter tasks"
+                  className={`inline-flex h-8 max-w-[120px] items-center gap-1.5 rounded-lg border px-2 text-xs font-medium transition-colors cursor-pointer ${
+                    searchQuery
+                      ? 'border-indigo-300 bg-indigo-50 text-indigo-700 dark:border-indigo-700 dark:bg-indigo-950/60 dark:text-indigo-300'
+                      : 'border-slate-200 bg-slate-50 text-slate-600 hover:bg-slate-100 hover:text-slate-900 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-300 dark:hover:bg-slate-700'
+                  }`}
+                >
+                  <Search className="h-3.5 w-3.5 shrink-0" />
+                  {searchQuery && <span className="truncate text-[11px]">{searchQuery}</span>}
+                </button>
+                {searchQuery && (
+                  <button
+                    type="button"
+                    onClick={() => onSearchChange('')}
+                    aria-label="Clear search filter"
+                    title="Clear search"
+                    className="ml-1 inline-flex h-8 w-7 shrink-0 items-center justify-center rounded-lg border border-indigo-200 bg-indigo-50/70 text-indigo-600 hover:bg-indigo-100 dark:border-indigo-800 dark:bg-indigo-950/50 dark:text-indigo-300 cursor-pointer"
+                  >
+                    <X className="h-3.5 w-3.5" />
+                  </button>
+                )}
+              </div>
+
               <button
                 type="button"
-                onClick={() => onSearchChange('')}
-                aria-label="Clear search"
-                className="absolute top-1/2 right-2 -translate-y-1/2 text-slate-400 hover:text-slate-700 dark:hover:text-slate-200 cursor-pointer"
+                disabled={!canUndo}
+                onClick={onUndo}
+                aria-label="Undo"
+                title="Undo"
+                className="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-lg border border-slate-200 bg-slate-50 text-slate-600 transition-colors hover:bg-slate-100 hover:text-slate-900 disabled:opacity-35 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-300 dark:hover:bg-slate-700 dark:hover:text-white cursor-pointer disabled:cursor-default"
               >
-                <X className="h-3.5 w-3.5" />
+                <Undo2 className="h-3.5 w-3.5" />
               </button>
-            )}
-          </div>
+              <button
+                type="button"
+                disabled={!canRedo}
+                onClick={onRedo}
+                aria-label="Redo"
+                title="Redo"
+                className="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-lg border border-slate-200 bg-slate-50 text-slate-600 transition-colors hover:bg-slate-100 hover:text-slate-900 disabled:opacity-35 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-300 dark:hover:bg-slate-700 dark:hover:text-white cursor-pointer disabled:cursor-default"
+              >
+                <Redo2 className="h-3.5 w-3.5" />
+              </button>
+            </div>
+          )}
         </div>
       </div>
 

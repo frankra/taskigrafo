@@ -76,6 +76,8 @@ export interface Task {
   dueDate: string | null;
   /** Optional assignee email for shared lists (scrubbed on delete) */
   assigneeEmail?: string | null;
+  /** Optional manual sort order within the same priority & dueDate group (persisted & synced) */
+  sortOrder?: number;
   /** Epoch milliseconds */
   createdAt: number;
   /** Epoch milliseconds (used for LWW merge) */
@@ -144,6 +146,8 @@ export interface AppSettings {
   theme: ThemeMode;
   /** Mobile floating Add Task button side */
   fabPosition: FabPosition;
+  /** Hide info & success notification toasts (errors & warnings still appear) */
+  hideToasts: boolean;
   /** Automatically archive root tasks when marked completed */
   autoArchiveCompletedRoots: boolean;
   /** Automatically archive subtasks when marked completed */
