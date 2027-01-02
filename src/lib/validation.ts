@@ -124,6 +124,44 @@ function sanitizeTask(raw: unknown, index: number): Task {
     throw new Error(`Invalid task "${raw.id}": "archivedAt" must be null or a finite number.`);
   }
 
+  let openCount: number | undefined;
+  if (raw.openCount !== undefined && raw.openCount !== null) {
+    if (
+      typeof raw.openCount !== 'number' ||
+      !Number.isInteger(raw.openCount) ||
+      raw.openCount < 0
+    ) {
+      throw new Error(
+        `Invalid task "${raw.id}": "openCount" must be a non-negative integer if provided.`,
+      );
+    }
+    openCount = raw.openCount;
+  }
+
+  let closedCount: number | undefined;
+  if (raw.closedCount !== undefined && raw.closedCount !== null) {
+    if (
+      typeof raw.closedCount !== 'number' ||
+      !Number.isInteger(raw.closedCount) ||
+      raw.closedCount < 0
+    ) {
+      throw new Error(
+        `Invalid task "${raw.id}": "closedCount" must be a non-negative integer if provided.`,
+      );
+    }
+    closedCount = raw.closedCount;
+  }
+
+  let lastClosedAt: number | null | undefined;
+  if (raw.lastClosedAt === null) {
+    lastClosedAt = null;
+  } else if (raw.lastClosedAt !== undefined) {
+    if (typeof raw.lastClosedAt !== 'number' || !Number.isFinite(raw.lastClosedAt)) {
+      throw new Error(`Invalid task "${raw.id}": "lastClosedAt" must be null or a finite number.`);
+    }
+    lastClosedAt = raw.lastClosedAt;
+  }
+
   let deletedAt: number | null;
   if (raw.deletedAt === null || raw.deletedAt === undefined) {
     deletedAt = null;
@@ -147,6 +185,9 @@ function sanitizeTask(raw: unknown, index: number): Task {
     updatedAt: raw.updatedAt,
     completedAt,
     archivedAt,
+    ...(openCount !== undefined ? { openCount } : {}),
+    ...(closedCount !== undefined ? { closedCount } : {}),
+    ...(lastClosedAt !== undefined ? { lastClosedAt } : {}),
     deletedAt,
   };
 }

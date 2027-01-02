@@ -5,6 +5,7 @@ import {
   buildLiveTaskMap,
   compareTasks,
   computeAllVisualStates,
+  findArchivedTaskSuggestions,
   getDerivedVisualState,
   getValidParentOptions,
   getVisibleTaskIdsForSearch,
@@ -253,16 +254,45 @@ describe('archiving (implicit subtree archiving, parent picker, merge normalizat
     expect(opts).toEqual(['active-root']);
   });
 
-  it('clears archivedAt on non-root tasks after merge', () => {
-    // Device A moved task 'x' under 'p' while Device B archived 'x' as a root
+  it('preserves archivedAt on subtasks after merge and partitions them under archivedTasks', () => {
     const local = [
       makeTask({ id: 'p', parentId: null, updatedAt: 100 }),
-      makeTask({ id: 'x', parentId: 'p', archivedAt: 500, updatedAt: 600 }),
+      makeTask({ id: 'x', parentId: 'p', completed: true, archivedAt: 500, updatedAt: 600 }),
+      makeTask({ id: 'y', parentId: 'x', completed: false, updatedAt: 600 }),
     ];
     const res = mergeTaskSets(local, []);
     const x = res.merged.find((t) => t.id === 'x')!;
     expect(x.parentId).toBe('p');
-    expect(x.archivedAt).toBeNull();
+    expect(x.archivedAt).toBe(500);
+
+    const { activeTasks, archivedTasks } = partitionTasksByArchive(res.merged);
+    expect(activeTasks.map((t) => t.id)).toEqual(['p']);
+    expect(archivedTasks.map((t) => t.id).sort()).toEqual(['x', 'y']);
+  });
+});
+
+describe('findArchivedTaskSuggestions (reuse archived tasks)', () => {
+  it('ranks exact matches, then prefix matches, then higher closedCount, then most recent', () => {
+    const archived = [
+      makeTask({ id: 'sub', title: 'Buy almond milk', archivedAt: 9000, closedCount: 5 }),
+      makeTask({ id: 'prefix-low', title: 'Milkshake mix', archivedAt: 5000, closedCount: 1 }),
+      makeTask({ id: 'prefix-high', title: 'Milk', archivedAt: 2000, closedCount: 2 }),
+      makeTask({ id: 'prefix-more', title: 'Milk bread', archivedAt: 4000, closedCount: 4 }),
+      makeTask({ id: 'deleted', title: 'Milk', archivedAt: 9999, deletedAt: 9999 }),
+      makeTask({ id: 'unrelated', title: 'Eggs', archivedAt: 9999 }),
+    ];
+
+    expect(findArchivedTaskSuggestions(archived, '  ')).toEqual([]);
+    expect(findArchivedTaskSuggestions(archived, 'milk').map((t) => t.id)).toEqual([
+      'prefix-high',
+      'prefix-more',
+      'prefix-low',
+      'sub',
+    ]);
+    expect(findArchivedTaskSuggestions(archived, 'milk', 2).map((t) => t.id)).toEqual([
+      'prefix-high',
+      'prefix-more',
+    ]);
   });
 });
 

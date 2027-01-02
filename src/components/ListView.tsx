@@ -16,6 +16,7 @@ import {
   X,
 } from 'lucide-react';
 import {
+  findArchivedTaskSuggestions,
   formatDueDate,
   getDescendantIds,
   getSubtreeStats,
@@ -23,20 +24,24 @@ import {
   wouldCreateCycle,
 } from '../lib/tree';
 import type { ListCollaborator, Priority, Task, VisualState } from '../types/task';
+import { ArchivedTaskSuggestions } from './ArchivedTaskSuggestions';
 
 interface ListViewProps {
   liveMap: Map<string, Task>;
   childrenMap: Map<string | null, Task[]>;
+  archivedTasks: Task[];
   archivedChildrenMap: Map<string | null, Task[]>;
   visualStates: Map<string, VisualState>;
   collapsedIds: Set<string>;
   visibleTaskIds: Set<string> | null;
   visibleArchivedTaskIds: Set<string> | null;
+  reuseArchivedTasks: boolean;
   collaborators?: ListCollaborator[];
   readOnly?: boolean;
   onToggleComplete: (taskId: string) => void;
   onArchiveTask: (taskId: string) => void;
   onUnarchiveTask: (taskId: string) => void;
+  onReuseArchivedTask: (taskId: string, parentId: string | null) => Promise<void>;
   onToggleCollapse: (taskId: string) => void;
   onReparentTask: (taskId: string, newParentId: string | null) => Promise<void>;
   onExpandAll: () => void;
@@ -101,16 +106,19 @@ const ROW_ACCENT_BORDER: Record<VisualState, string> = {
 export function ListView({
   liveMap,
   childrenMap,
+  archivedTasks,
   archivedChildrenMap,
   visualStates,
   collapsedIds,
   visibleTaskIds,
   visibleArchivedTaskIds,
+  reuseArchivedTasks,
   collaborators = [],
   readOnly = false,
   onToggleComplete,
   onArchiveTask,
   onUnarchiveTask,
+  onReuseArchivedTask,
   onToggleCollapse,
   onReparentTask,
   onExpandAll,
@@ -121,8 +129,12 @@ export function ListView({
 }: ListViewProps) {
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [quickTitle, setQuickTitle] = useState('');
+  const [quickSuggestionsDismissed, setQuickSuggestionsDismissed] = useState(false);
+  const [quickHighlightedIdx, setQuickHighlightedIdx] = useState(-1);
   const [inlineSubtaskParentId, setInlineSubtaskParentId] = useState<string | null>(null);
   const [inlineSubtaskTitle, setInlineSubtaskTitle] = useState('');
+  const [inlineSuggestionsDismissed, setInlineSuggestionsDismissed] = useState(false);
+  const [inlineHighlightedIdx, setInlineHighlightedIdx] = useState(-1);
   const inlineInputRef = useRef<HTMLInputElement>(null);
   const [archiveOpen, setArchiveOpen] = useState(false);
   const [expandedArchivedIds, setExpandedArchivedIds] = useState<Set<string>>(() => new Set());
@@ -271,11 +283,45 @@ export function ListView({
     rowRefs.current.get(taskId)?.focus();
   };
 
+  const quickSuggestions = useMemo(() => {
+    if (readOnly || !reuseArchivedTasks || quickSuggestionsDismissed) return [];
+    return findArchivedTaskSuggestions(archivedTasks, quickTitle, 6);
+  }, [archivedTasks, quickSuggestionsDismissed, quickTitle, readOnly, reuseArchivedTasks]);
+
+  const inlineSuggestions = useMemo(() => {
+    if (
+      readOnly ||
+      !reuseArchivedTasks ||
+      inlineSubtaskParentId === null ||
+      inlineSuggestionsDismissed
+    ) {
+      return [];
+    }
+    return findArchivedTaskSuggestions(archivedTasks, inlineSubtaskTitle, 6);
+  }, [
+    archivedTasks,
+    inlineSubtaskParentId,
+    inlineSubtaskTitle,
+    inlineSuggestionsDismissed,
+    readOnly,
+    reuseArchivedTasks,
+  ]);
+
+  useEffect(() => {
+    setQuickHighlightedIdx(-1);
+  }, [quickTitle, quickSuggestions.length]);
+
+  useEffect(() => {
+    setInlineHighlightedIdx(-1);
+  }, [inlineSubtaskTitle, inlineSuggestions.length]);
+
   const startInlineSubtask = (parentId: string) => {
     if (collapsedIds.has(parentId)) {
       onToggleCollapse(parentId);
     }
     setInlineSubtaskTitle('');
+    setInlineSuggestionsDismissed(false);
+    setInlineHighlightedIdx(-1);
     setInlineSubtaskParentId(parentId);
   };
 
@@ -284,14 +330,29 @@ export function ListView({
     const trimmed = inlineSubtaskTitle.trim();
     setInlineSubtaskParentId(null);
     setInlineSubtaskTitle('');
+    setInlineSuggestionsDismissed(false);
+    setInlineHighlightedIdx(-1);
     if (parentId && trimmed) {
       await onQuickCreate(trimmed, parentId);
+    }
+  };
+
+  const handleSelectInlineSuggestion = async (archivedTask: Task) => {
+    const parentId = inlineSubtaskParentId;
+    setInlineSubtaskParentId(null);
+    setInlineSubtaskTitle('');
+    setInlineSuggestionsDismissed(false);
+    setInlineHighlightedIdx(-1);
+    if (parentId) {
+      await onReuseArchivedTask(archivedTask.id, parentId);
     }
   };
 
   const cancelInlineSubtask = () => {
     setInlineSubtaskParentId(null);
     setInlineSubtaskTitle('');
+    setInlineSuggestionsDismissed(false);
+    setInlineHighlightedIdx(-1);
   };
 
   const handleRowKeyDown = (e: React.KeyboardEvent, row: FlatRow, index: number) => {
@@ -511,10 +572,27 @@ export function ListView({
 
   const handleQuickAddSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (quickHighlightedIdx >= 0 && quickHighlightedIdx < quickSuggestions.length) {
+      const selected = quickSuggestions[quickHighlightedIdx];
+      setQuickTitle('');
+      setQuickHighlightedIdx(-1);
+      setQuickSuggestionsDismissed(false);
+      await onReuseArchivedTask(selected.id, null);
+      return;
+    }
     const trimmed = quickTitle.trim();
     if (!trimmed) return;
     setQuickTitle('');
+    setQuickHighlightedIdx(-1);
+    setQuickSuggestionsDismissed(false);
     await onQuickCreate(trimmed, null);
+  };
+
+  const handleSelectQuickSuggestion = async (archivedTask: Task) => {
+    setQuickTitle('');
+    setQuickHighlightedIdx(-1);
+    setQuickSuggestionsDismissed(false);
+    await onReuseArchivedTask(archivedTask.id, null);
   };
 
   // Ghost placeholder slot aligned with the task checkbox/title edge (offset past drag handle + chevron
@@ -586,7 +664,7 @@ export function ListView({
             <div
               role="tree"
               aria-label="Hierarchical task list"
-              className="overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-xs divide-y divide-slate-100 dark:border-slate-800 dark:bg-slate-900 dark:divide-slate-800"
+              className={`${inlineSubtaskParentId !== null ? 'overflow-visible' : 'overflow-hidden'} rounded-2xl border border-slate-200 bg-white shadow-xs divide-y divide-slate-100 dark:border-slate-800 dark:bg-slate-900 dark:divide-slate-800`}
             >
               {rows.map((row, idx) => {
                 const { task } = row;
@@ -757,7 +835,7 @@ export function ListView({
                           >
                             <Edit3 className="h-3.5 w-3.5" />
                           </button>
-                          {row.depth === 0 && task.completed && (
+                          {task.completed && (
                             <button
                               type="button"
                               onClick={() => onArchiveTask(task.id)}
@@ -783,59 +861,103 @@ export function ListView({
 
                     {/* Inline in-place subtask input aligned to exact child task geometry */}
                     {inlineSubtaskParentId === task.id && (
-                      <form
-                        onSubmit={(e) => {
-                          e.preventDefault();
-                          void commitInlineSubtask();
-                        }}
-                        className="flex items-center gap-1.5 border-t border-l-[3px] border-t-indigo-100 border-l-transparent bg-indigo-50/40 px-2 py-2.5 dark:border-t-indigo-900/40 dark:bg-indigo-950/25 sm:gap-2 sm:px-3"
-                        style={{ paddingLeft: `${8 + childIndentPx}px` }}
-                      >
-                        {/* Match drag handle (w-5) + chevron (w-5) + checkbox (w-4.5) of a real child row */}
-                        <span aria-hidden="true" className="h-6 w-5 shrink-0" />
-                        <span aria-hidden="true" className="h-5 w-5 shrink-0" />
-                        <span
-                          aria-hidden="true"
-                          className="h-4.5 w-4.5 shrink-0 rounded-md border border-dashed border-indigo-400 bg-white dark:border-indigo-500 dark:bg-slate-900"
-                        />
-                        <input
-                          ref={inlineInputRef}
-                          type="text"
-                          maxLength={300}
-                          value={inlineSubtaskTitle}
-                          onChange={(e) => setInlineSubtaskTitle(e.target.value)}
-                          onKeyDown={(e) => {
-                            if (e.key === 'Escape') {
-                              e.preventDefault();
-                              cancelInlineSubtask();
+                      <div className="relative">
+                        <form
+                          onSubmit={(e) => {
+                            e.preventDefault();
+                            if (
+                              inlineHighlightedIdx >= 0 &&
+                              inlineHighlightedIdx < inlineSuggestions.length
+                            ) {
+                              void handleSelectInlineSuggestion(
+                                inlineSuggestions[inlineHighlightedIdx],
+                              );
+                              return;
                             }
-                          }}
-                          onBlur={() => {
                             void commitInlineSubtask();
                           }}
-                          placeholder={`New subtask under “${task.title}”...`}
-                          aria-label={`New subtask under ${task.title}`}
-                          className="min-w-0 flex-1 bg-transparent text-xs text-slate-900 placeholder:text-slate-400 focus:outline-none dark:text-slate-100 dark:placeholder:text-slate-500 sm:text-sm"
+                          className="flex items-center gap-1.5 border-t border-l-[3px] border-t-indigo-100 border-l-transparent bg-indigo-50/40 px-2 py-2.5 dark:border-t-indigo-900/40 dark:bg-indigo-950/25 sm:gap-2 sm:px-3"
+                          style={{ paddingLeft: `${8 + childIndentPx}px` }}
+                        >
+                          {/* Match drag handle (w-5) + chevron (w-5) + checkbox (w-4.5) of a real child row */}
+                          <span aria-hidden="true" className="h-6 w-5 shrink-0" />
+                          <span aria-hidden="true" className="h-5 w-5 shrink-0" />
+                          <span
+                            aria-hidden="true"
+                            className="h-4.5 w-4.5 shrink-0 rounded-md border border-dashed border-indigo-400 bg-white dark:border-indigo-500 dark:bg-slate-900"
+                          />
+                          <input
+                            ref={inlineInputRef}
+                            type="text"
+                            autoComplete="off"
+                            maxLength={300}
+                            value={inlineSubtaskTitle}
+                            onChange={(e) => {
+                              setInlineSubtaskTitle(e.target.value);
+                              setInlineSuggestionsDismissed(false);
+                            }}
+                            onKeyDown={(e) => {
+                              if (inlineSuggestions.length > 0) {
+                                if (e.key === 'ArrowDown') {
+                                  e.preventDefault();
+                                  setInlineHighlightedIdx(
+                                    (prev) => (prev + 1) % inlineSuggestions.length,
+                                  );
+                                  return;
+                                }
+                                if (e.key === 'ArrowUp') {
+                                  e.preventDefault();
+                                  setInlineHighlightedIdx((prev) =>
+                                    prev <= 0 ? inlineSuggestions.length - 1 : prev - 1,
+                                  );
+                                  return;
+                                }
+                                if (e.key === 'Escape') {
+                                  e.preventDefault();
+                                  setInlineSuggestionsDismissed(true);
+                                  setInlineHighlightedIdx(-1);
+                                  return;
+                                }
+                              }
+                              if (e.key === 'Escape') {
+                                e.preventDefault();
+                                cancelInlineSubtask();
+                              }
+                            }}
+                            onBlur={() => {
+                              void commitInlineSubtask();
+                            }}
+                            placeholder={`New subtask under “${task.title}”...`}
+                            aria-label={`New subtask under ${task.title}`}
+                            className="min-w-0 flex-1 bg-transparent text-xs text-slate-900 placeholder:text-slate-400 focus:outline-none dark:text-slate-100 dark:placeholder:text-slate-500 sm:text-sm"
+                          />
+                          <button
+                            type="submit"
+                            onMouseDown={(e) => e.preventDefault()}
+                            disabled={!inlineSubtaskTitle.trim()}
+                            aria-label="Save subtask"
+                            className="rounded-md bg-indigo-600 p-1 text-white hover:bg-indigo-700 disabled:opacity-40 cursor-pointer"
+                          >
+                            <Check className="h-3.5 w-3.5" />
+                          </button>
+                          <button
+                            type="button"
+                            onMouseDown={(e) => e.preventDefault()}
+                            onClick={cancelInlineSubtask}
+                            aria-label="Cancel new subtask"
+                            className="rounded-md p-1 text-slate-400 hover:bg-slate-200/70 hover:text-slate-700 dark:hover:bg-slate-800 dark:hover:text-slate-200 cursor-pointer"
+                          >
+                            <X className="h-3.5 w-3.5" />
+                          </button>
+                        </form>
+                        <ArchivedTaskSuggestions
+                          suggestions={inlineSuggestions}
+                          liveMap={liveMap}
+                          activeIndex={inlineHighlightedIdx}
+                          onHoverIndex={setInlineHighlightedIdx}
+                          onSelect={(t) => void handleSelectInlineSuggestion(t)}
                         />
-                        <button
-                          type="submit"
-                          onMouseDown={(e) => e.preventDefault()}
-                          disabled={!inlineSubtaskTitle.trim()}
-                          aria-label="Save subtask"
-                          className="rounded-md bg-indigo-600 p-1 text-white hover:bg-indigo-700 disabled:opacity-40 cursor-pointer"
-                        >
-                          <Check className="h-3.5 w-3.5" />
-                        </button>
-                        <button
-                          type="button"
-                          onMouseDown={(e) => e.preventDefault()}
-                          onClick={cancelInlineSubtask}
-                          aria-label="Cancel new subtask"
-                          className="rounded-md p-1 text-slate-400 hover:bg-slate-200/70 hover:text-slate-700 dark:hover:bg-slate-800 dark:hover:text-slate-200 cursor-pointer"
-                        >
-                          <X className="h-3.5 w-3.5" />
-                        </button>
-                      </form>
+                      </div>
                     )}
                   </div>
                 );
@@ -846,27 +968,57 @@ export function ListView({
 
           {/* Quick-add bar */}
           {!readOnly && (
-            <form
-              onSubmit={handleQuickAddSubmit}
-              className="flex items-center gap-2 rounded-xl border border-slate-200 bg-white p-2 shadow-xs dark:border-slate-800 dark:bg-slate-900"
-            >
-              <Plus className="ml-1 h-4 w-4 shrink-0 text-slate-400" />
-              <input
-                type="text"
-                maxLength={300}
-                value={quickTitle}
-                onChange={(e) => setQuickTitle(e.target.value)}
-                placeholder="Quick add root task..."
-                className="flex-1 bg-transparent text-xs text-slate-900 placeholder:text-slate-400 focus:outline-none dark:text-slate-100 dark:placeholder:text-slate-500 sm:text-sm"
+            <div className="relative">
+              <ArchivedTaskSuggestions
+                suggestions={quickSuggestions}
+                liveMap={liveMap}
+                activeIndex={quickHighlightedIdx}
+                onHoverIndex={setQuickHighlightedIdx}
+                onSelect={(t) => void handleSelectQuickSuggestion(t)}
+                placement="above"
               />
-              <button
-                type="submit"
-                disabled={!quickTitle.trim()}
-                className="rounded-lg bg-slate-900 px-3 py-1.5 text-xs font-medium text-white transition-colors hover:bg-slate-800 disabled:opacity-35 dark:bg-indigo-600 dark:hover:bg-indigo-500 cursor-pointer"
+              <form
+                onSubmit={handleQuickAddSubmit}
+                className="flex items-center gap-2 rounded-xl border border-slate-200 bg-white p-2 shadow-xs dark:border-slate-800 dark:bg-slate-900"
               >
-                Add
-              </button>
-            </form>
+                <Plus className="ml-1 h-4 w-4 shrink-0 text-slate-400" />
+                <input
+                  type="text"
+                  autoComplete="off"
+                  maxLength={300}
+                  value={quickTitle}
+                  onChange={(e) => {
+                    setQuickTitle(e.target.value);
+                    setQuickSuggestionsDismissed(false);
+                  }}
+                  onKeyDown={(e) => {
+                    if (quickSuggestions.length === 0) return;
+                    if (e.key === 'ArrowDown') {
+                      e.preventDefault();
+                      setQuickHighlightedIdx((prev) => (prev + 1) % quickSuggestions.length);
+                    } else if (e.key === 'ArrowUp') {
+                      e.preventDefault();
+                      setQuickHighlightedIdx((prev) =>
+                        prev <= 0 ? quickSuggestions.length - 1 : prev - 1,
+                      );
+                    } else if (e.key === 'Escape') {
+                      e.preventDefault();
+                      setQuickSuggestionsDismissed(true);
+                      setQuickHighlightedIdx(-1);
+                    }
+                  }}
+                  placeholder="Quick add root task..."
+                  className="flex-1 bg-transparent text-xs text-slate-900 placeholder:text-slate-400 focus:outline-none dark:text-slate-100 dark:placeholder:text-slate-500 sm:text-sm"
+                />
+                <button
+                  type="submit"
+                  disabled={!quickTitle.trim()}
+                  className="rounded-lg bg-slate-900 px-3 py-1.5 text-xs font-medium text-white transition-colors hover:bg-slate-800 disabled:opacity-35 dark:bg-indigo-600 dark:hover:bg-indigo-500 cursor-pointer"
+                >
+                  Add
+                </button>
+              </form>
+            </div>
           )}
 
           {/* Collapsible Archived section (Google Keep-style) */}
@@ -914,6 +1066,10 @@ export function ListView({
                               day: 'numeric',
                             })
                           : null;
+                      const activeParent =
+                        row.depth === 0 && task.parentId ? liveMap.get(task.parentId) : undefined;
+                      const openCount = task.openCount ?? 1;
+                      const closedCount = task.closedCount ?? (task.archivedAt != null ? 1 : 0);
 
                       return (
                         <div
@@ -953,14 +1109,21 @@ export function ListView({
                             <Check className="h-2.5 w-2.5 stroke-[3]" />
                           </span>
 
-                          {/* Muted title */}
-                          <span
-                            className={`min-w-0 flex-1 truncate ${
-                              task.completed ? 'line-through decoration-slate-400/70' : ''
-                            }`}
-                          >
-                            {task.title}
-                          </span>
+                          {/* Muted title + optional active parent breadcrumb */}
+                          <div className="min-w-0 flex-1">
+                            <span
+                              className={`block truncate ${
+                                task.completed ? 'line-through decoration-slate-400/70' : ''
+                              }`}
+                            >
+                              {task.title}
+                            </span>
+                            {activeParent && (
+                              <span className="block truncate text-[10px] text-slate-400/90 dark:text-slate-500">
+                                under “{activeParent.title}”
+                              </span>
+                            )}
+                          </div>
 
                           {/* Metadata badges */}
                           <div className="flex shrink-0 items-center gap-1.5">
@@ -970,6 +1133,14 @@ export function ListView({
                                 title="Completed / total nested subtasks"
                               >
                                 {row.completedDescendantCount}/{row.totalDescendantCount}
+                              </span>
+                            )}
+                            {closedCount > 1 && (
+                              <span
+                                className="rounded bg-slate-200/70 px-1.5 py-0.5 text-[10px] font-medium text-slate-500 dark:bg-slate-800 dark:text-slate-400"
+                                title={`Opened ${openCount}× · Closed ${closedCount}×`}
+                              >
+                                ×{closedCount}
                               </span>
                             )}
                             {archivedDateLabel && (

@@ -132,4 +132,39 @@ describe('validation', () => {
       }),
     ).toThrow(/assigneeEmail/i);
   });
+
+  it('validates and preserves openCount, closedCount, and lastClosedAt on tasks', () => {
+    const res = validateSnapshotObject({
+      tasks: [
+        makeTask({
+          id: 'reused',
+          openCount: 3,
+          closedCount: 2,
+          lastClosedAt: 1700000000000,
+        }),
+      ],
+    });
+    const reused = res.snapshot.tasks[0];
+    expect(reused.openCount).toBe(3);
+    expect(reused.closedCount).toBe(2);
+    expect(reused.lastClosedAt).toBe(1700000000000);
+
+    expect(() =>
+      validateSnapshotObject({
+        tasks: [{ ...makeTask(), openCount: -1 }],
+      }),
+    ).toThrow(/openCount/i);
+
+    expect(() =>
+      validateSnapshotObject({
+        tasks: [{ ...makeTask(), closedCount: 1.5 }],
+      }),
+    ).toThrow(/closedCount/i);
+
+    expect(() =>
+      validateSnapshotObject({
+        tasks: [{ ...makeTask(), lastClosedAt: 'yesterday' as unknown as number }],
+      }),
+    ).toThrow(/lastClosedAt/i);
+  });
 });

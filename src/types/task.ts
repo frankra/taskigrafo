@@ -71,8 +71,14 @@ export interface Task {
   updatedAt: number;
   /** Epoch milliseconds when task was marked completed, or null */
   completedAt?: number | null;
-  /** Epoch milliseconds when root task was archived, or null if active */
+  /** Epoch milliseconds when task was archived, or null if active */
   archivedAt?: number | null;
+  /** Number of times this task has been opened (starts at 1 on creation, increments on unarchive) */
+  openCount?: number;
+  /** Number of times this task has been closed/archived (starts at 0, increments on archive) */
+  closedCount?: number;
+  /** Epoch milliseconds of the most recent archive/close (preserved across reopens) */
+  lastClosedAt?: number | null;
   /** Soft-delete tombstone epoch milliseconds, or null if active */
   deletedAt: number | null;
 }
@@ -128,6 +134,10 @@ export interface AppSettings {
   fabPosition: FabPosition;
   /** Automatically archive root tasks when marked completed */
   autoArchiveCompletedRoots: boolean;
+  /** Automatically archive subtasks when marked completed */
+  autoArchiveCompletedSubtasks: boolean;
+  /** Suggest matching archived tasks during creation so they can be reopened and reused */
+  reuseArchivedTasks: boolean;
   /** Automatically sync with Google Drive while session is active */
   autoSyncEnabled: boolean;
   /** Auto-sync polling interval in seconds (default 10s) */

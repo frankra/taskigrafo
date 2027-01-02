@@ -71,6 +71,9 @@ function toScrubbedTombstone(task: Task, now: number): Task {
     assigneeEmail: null,
     completedAt: null,
     archivedAt: null,
+    openCount: undefined,
+    closedCount: undefined,
+    lastClosedAt: null,
     deletedAt: now,
     updatedAt: now,
   };
@@ -434,6 +437,9 @@ export function useTaskStore() {
         updatedAt: now,
         completedAt: null,
         archivedAt: null,
+        openCount: 1,
+        closedCount: 0,
+        lastClosedAt: null,
         deletedAt: null,
       };
 
@@ -506,7 +512,6 @@ export function useTaskStore() {
         return;
       }
 
-      const nextParentId = patch.parentId !== undefined ? patch.parentId : existing.parentId;
       const updated: Task = {
         ...existing,
         ...patch,
@@ -524,13 +529,8 @@ export function useTaskStore() {
               ? patch.assigneeEmail.trim().toLowerCase()
               : null
             : (existing.assigneeEmail ?? null),
-        // Only root tasks may carry archivedAt
         archivedAt:
-          nextParentId !== null
-            ? null
-            : patch.archivedAt !== undefined
-              ? patch.archivedAt
-              : (existing.archivedAt ?? null),
+          patch.archivedAt !== undefined ? patch.archivedAt : (existing.archivedAt ?? null),
         updatedAt: nextMutationTimestamp(),
       };
 
@@ -550,12 +550,23 @@ export function useTaskStore() {
       const stats = getSubtreeStats(taskId, childrenMap);
       const wasOverdue = visualStates.get(taskId) === 'overdue';
       const shouldAutoArchive =
-        nextCompleted && existing.parentId === null && settings.autoArchiveCompletedRoots;
+        nextCompleted &&
+        (existing.parentId === null
+          ? settings.autoArchiveCompletedRoots
+          : settings.autoArchiveCompletedSubtasks);
+      const prevClosedCount = existing.closedCount ?? 0;
+      const prevLastClosedAt = existing.lastClosedAt ?? null;
 
       await updateTask(taskId, {
         completed: nextCompleted,
         completedAt: nextCompleted ? now : null,
         archivedAt: shouldAutoArchive ? now : null,
+        ...(shouldAutoArchive
+          ? {
+              closedCount: prevClosedCount + 1,
+              lastClosedAt: now,
+            }
+          : {}),
       });
 
       if (shouldAutoArchive) {
@@ -572,6 +583,8 @@ export function useTaskStore() {
                 completed: false,
                 completedAt: null,
                 archivedAt: null,
+                closedCount: prevClosedCount,
+                lastClosedAt: prevLastClosedAt,
               });
               pushToast('Task restored.', 'success');
             },
@@ -596,6 +609,7 @@ export function useTaskStore() {
       liveMap,
       pushToast,
       settings.autoArchiveCompletedRoots,
+      settings.autoArchiveCompletedSubtasks,
       updateTask,
       visualStates,
     ],
@@ -604,9 +618,15 @@ export function useTaskStore() {
   const archiveTask = useCallback(
     async (taskId: string) => {
       const existing = liveMap.get(taskId);
-      if (!existing || existing.parentId !== null || existing.archivedAt != null) return;
+      if (!existing || existing.archivedAt != null) return;
       const now = Date.now();
-      await updateTask(taskId, { archivedAt: now });
+      const prevClosedCount = existing.closedCount ?? 0;
+      const prevLastClosedAt = existing.lastClosedAt ?? null;
+      await updateTask(taskId, {
+        archivedAt: now,
+        closedCount: prevClosedCount + 1,
+        lastClosedAt: now,
+      });
 
       const shortTitle =
         existing.title.length > 36 ? `${existing.title.slice(0, 36)}…` : existing.title;
@@ -617,7 +637,11 @@ export function useTaskStore() {
           label: 'Undo',
           onClick: () => {
             if (toastId !== null) dismissToast(toastId);
-            void updateTask(taskId, { archivedAt: null });
+            void updateTask(taskId, {
+              archivedAt: null,
+              closedCount: prevClosedCount,
+              lastClosedAt: prevLastClosedAt,
+            });
             pushToast('Task restored.', 'success');
           },
         },
@@ -630,16 +654,116 @@ export function useTaskStore() {
     async (taskId: string) => {
       const existing = liveMap.get(taskId);
       if (!existing) return;
+      const prevOpenCount = existing.openCount ?? 1;
       await updateTask(taskId, {
         archivedAt: null,
         completed: false,
         completedAt: null,
+        openCount: prevOpenCount + 1,
+        ...(existing.closedCount === undefined && existing.archivedAt != null
+          ? { closedCount: 1, lastClosedAt: existing.lastClosedAt ?? existing.archivedAt }
+          : {}),
       });
+      if (existing.parentId) {
+        setCollapsedIds((prev) => {
+          if (!prev.has(existing.parentId!)) return prev;
+          const next = new Set(prev);
+          next.delete(existing.parentId!);
+          return next;
+        });
+      }
       const shortTitle =
         existing.title.length > 36 ? `${existing.title.slice(0, 36)}…` : existing.title;
       pushToast(`Restored “${shortTitle}”.`, 'success');
     },
     [liveMap, pushToast, updateTask],
+  );
+
+  /**
+   * Reopen an archived task in place (preserving its identity, notes, priority, and counters)
+   * while clearing its old due date by default and keeping its subtasks archived.
+   */
+  const reuseArchivedTask = useCallback(
+    async (taskId: string, overrides?: Partial<TaskInput>): Promise<Task | null> => {
+      const currentLiveMap = buildLiveTaskMap(tasksRef.current);
+      const existing = currentLiveMap.get(taskId);
+      if (!existing) return null;
+
+      const targetListId = existing.listId ?? activeListIdRef.current;
+      const ownerList = listsRef.current.find((l) => l.id === targetListId);
+      if (ownerList?.role === 'reader') {
+        pushToast('This shared list is view-only.', 'warning');
+        return null;
+      }
+
+      let targetParentId =
+        overrides?.parentId !== undefined ? overrides.parentId : existing.parentId;
+      if (targetParentId !== null && wouldCreateCycle(taskId, targetParentId, currentLiveMap)) {
+        targetParentId = null;
+      }
+
+      const now = nextMutationTimestamp();
+      const reopened: Task = {
+        ...existing,
+        parentId: targetParentId,
+        title:
+          overrides?.title !== undefined
+            ? overrides.title.trim().slice(0, MAX_TITLE_LENGTH)
+            : existing.title,
+        notes:
+          overrides?.notes !== undefined
+            ? overrides.notes.trim().slice(0, MAX_NOTES_LENGTH) || undefined
+            : existing.notes,
+        priority: overrides?.priority !== undefined ? overrides.priority : existing.priority,
+        dueDate: overrides?.dueDate !== undefined ? overrides.dueDate || null : null,
+        assigneeEmail:
+          overrides?.assigneeEmail !== undefined
+            ? overrides.assigneeEmail
+              ? overrides.assigneeEmail.trim().toLowerCase()
+              : null
+            : (existing.assigneeEmail ?? null),
+        completed: false,
+        completedAt: null,
+        archivedAt: null,
+        openCount: (existing.openCount ?? 1) + 1,
+        closedCount: existing.closedCount ?? (existing.archivedAt != null ? 1 : 0),
+        lastClosedAt: existing.lastClosedAt ?? existing.archivedAt ?? null,
+        updatedAt: now,
+      };
+
+      // Keep any implicitly-archived direct subtasks archived so only the selected task reopens
+      const childArchiveStamp = existing.archivedAt ?? now;
+      const updatedRecords: Task[] = [reopened];
+      for (const candidate of currentLiveMap.values()) {
+        if (candidate.parentId === taskId && candidate.archivedAt == null) {
+          updatedRecords.push({
+            ...candidate,
+            archivedAt: childArchiveStamp,
+            updatedAt: now,
+          });
+        }
+      }
+
+      const byId = new Map(updatedRecords.map((r) => [r.id, r]));
+      applyTasksUpdate((prev) => prev.map((t) => byId.get(t.id) ?? t));
+      await enqueueTaskWrite(() => putTasks(updatedRecords));
+      await bumpLocalRevision(targetListId);
+
+      if (targetParentId) {
+        setCollapsedIds((prev) => {
+          if (!prev.has(targetParentId!)) return prev;
+          const next = new Set(prev);
+          next.delete(targetParentId!);
+          return next;
+        });
+      }
+
+      const shortTitle =
+        reopened.title.length > 36 ? `${reopened.title.slice(0, 36)}…` : reopened.title;
+      pushToast(`Reopened “${shortTitle}”.`, 'success');
+      return reopened;
+    },
+    [applyTasksUpdate, bumpLocalRevision, enqueueTaskWrite, nextMutationTimestamp, pushToast],
   );
 
   const reparentTask = useCallback(
@@ -855,6 +979,24 @@ export function useTaskStore() {
     const next = {
       ...settings,
       autoArchiveCompletedRoots: !settings.autoArchiveCompletedRoots,
+    };
+    setSettings(next);
+    await saveSettings(next);
+  }, [settings]);
+
+  const toggleAutoArchiveCompletedSubtasks = useCallback(async () => {
+    const next = {
+      ...settings,
+      autoArchiveCompletedSubtasks: !settings.autoArchiveCompletedSubtasks,
+    };
+    setSettings(next);
+    await saveSettings(next);
+  }, [settings]);
+
+  const toggleReuseArchivedTasks = useCallback(async () => {
+    const next = {
+      ...settings,
+      reuseArchivedTasks: !settings.reuseArchivedTasks,
     };
     setSettings(next);
     await saveSettings(next);
@@ -2138,6 +2280,7 @@ export function useTaskStore() {
     toggleTaskCompleted,
     archiveTask,
     unarchiveTask,
+    reuseArchivedTask,
     reparentTask,
     deleteTaskWithStrategy,
     toggleCollapse,
@@ -2148,6 +2291,8 @@ export function useTaskStore() {
     toggleTheme,
     setFabPosition,
     toggleAutoArchiveCompletedRoots,
+    toggleAutoArchiveCompletedSubtasks,
+    toggleReuseArchivedTasks,
     toggleAutoSync,
     setSyncIntervalSeconds,
     toggleAnalytics,

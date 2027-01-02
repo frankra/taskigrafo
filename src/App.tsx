@@ -166,16 +166,21 @@ export function App() {
           <ListView
             liveMap={store.liveMap}
             childrenMap={store.activeChildrenMap}
+            archivedTasks={store.archivedTasks}
             archivedChildrenMap={store.archivedChildrenMap}
             visualStates={store.visualStates}
             collapsedIds={store.collapsedIds}
             visibleTaskIds={visibleActiveTaskIds}
             visibleArchivedTaskIds={visibleArchivedTaskIds}
+            reuseArchivedTasks={store.settings.reuseArchivedTasks}
             collaborators={store.activeList?.collaborators}
             readOnly={store.isActiveListReadOnly}
             onToggleComplete={(id) => void store.toggleTaskCompleted(id)}
             onArchiveTask={(id) => void store.archiveTask(id)}
             onUnarchiveTask={(id) => void store.unarchiveTask(id)}
+            onReuseArchivedTask={async (taskId, parentId) => {
+              await store.reuseArchivedTask(taskId, { parentId });
+            }}
             onToggleCollapse={store.toggleCollapse}
             onReparentTask={(id, newParentId) => store.reparentTask(id, newParentId)}
             onExpandAll={store.expandAll}
@@ -221,10 +226,16 @@ export function App() {
         initialTask={taskModal.task}
         defaultParentId={taskModal.defaultParentId}
         tasks={store.tasks}
+        archivedTasks={store.archivedTasks}
+        liveMap={store.liveMap}
+        reuseArchivedTasks={store.settings.reuseArchivedTasks}
         collaborators={store.activeList?.collaborators}
         readOnly={store.isActiveListReadOnly}
         onClose={() => setTaskModal((prev) => ({ ...prev, open: false }))}
         onSave={handleSaveTaskModal}
+        onReuseArchived={(taskId, data) => {
+          void store.reuseArchivedTask(taskId, data);
+        }}
         onRequestDelete={handleRequestDelete}
       />
 
@@ -261,6 +272,8 @@ export function App() {
         onSetTheme={(theme) => void store.setTheme(theme)}
         onSetFabPosition={(pos) => void store.setFabPosition(pos)}
         onToggleAutoArchiveCompletedRoots={() => void store.toggleAutoArchiveCompletedRoots()}
+        onToggleAutoArchiveCompletedSubtasks={() => void store.toggleAutoArchiveCompletedSubtasks()}
+        onToggleReuseArchivedTasks={() => void store.toggleReuseArchivedTasks()}
         onExportJson={store.exportSnapshotJson}
         onImportJson={store.importSnapshotJson}
         onLoadSampleData={store.loadSampleData}

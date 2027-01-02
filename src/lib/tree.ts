@@ -127,7 +127,7 @@ export function buildLiveTaskMap(tasks: Task[]): Map<string, Task> {
 
 /**
  * Return true if the task itself or any of its ancestors has `archivedAt` set.
- * Because only root tasks are archived, descendants inherit archived status implicitly.
+ * Descendants of an archived task inherit archived status implicitly.
  */
 export function isTaskArchived(taskId: string, liveMap: Map<string, Task>): boolean {
   const visited = new Set<string>();
@@ -503,19 +503,54 @@ export function mergeTaskSets(local: Task[], remote: Task[]): MergeResult {
     }
   }
 
-  // Only root tasks may carry archivedAt; clear it if a concurrent edit moved an archived root under an active parent
-  for (const task of byId.values()) {
-    if (task.deletedAt === null && task.parentId !== null && task.archivedAt != null) {
-      task.archivedAt = null;
-    }
-  }
-
   return {
     merged: Array.from(byId.values()),
     cyclesBroken,
     orphansPromoted,
     conflictsResolved,
   };
+}
+
+/**
+ * Find archived tasks matching a partial title query for the "Reuse archived tasks" feature.
+ * Ranks exact matches first, then prefix matches, then higher closedCount, then most recently closed.
+ */
+export function findArchivedTaskSuggestions(
+  archivedTasks: Task[],
+  query: string,
+  limit: number = 6,
+): Task[] {
+  const q = query.trim().toLowerCase();
+  if (!q) return [];
+
+  const matches = archivedTasks.filter(
+    (t) => t.deletedAt === null && t.title.toLowerCase().includes(q),
+  );
+
+  matches.sort((a, b) => {
+    const aTitle = a.title.toLowerCase();
+    const bTitle = b.title.toLowerCase();
+
+    const aExact = aTitle === q ? 0 : 1;
+    const bExact = bTitle === q ? 0 : 1;
+    if (aExact !== bExact) return aExact - bExact;
+
+    const aPrefix = aTitle.startsWith(q) ? 0 : 1;
+    const bPrefix = bTitle.startsWith(q) ? 0 : 1;
+    if (aPrefix !== bPrefix) return aPrefix - bPrefix;
+
+    const aClosed = a.closedCount ?? (a.archivedAt != null ? 1 : 0);
+    const bClosed = b.closedCount ?? (b.archivedAt != null ? 1 : 0);
+    if (aClosed !== bClosed) return bClosed - aClosed;
+
+    const aTime = a.lastClosedAt ?? a.archivedAt ?? a.updatedAt;
+    const bTime = b.lastClosedAt ?? b.archivedAt ?? b.updatedAt;
+    if (aTime !== bTime) return bTime - aTime;
+
+    return a.title.localeCompare(b.title);
+  });
+
+  return matches.slice(0, limit);
 }
 
 /**

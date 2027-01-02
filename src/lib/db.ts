@@ -70,6 +70,8 @@ export const DEFAULT_SETTINGS: AppSettings = {
   theme: 'light',
   fabPosition: 'right',
   autoArchiveCompletedRoots: true,
+  autoArchiveCompletedSubtasks: false,
+  reuseArchivedTasks: false,
   autoSyncEnabled: true,
   syncIntervalSeconds: 10,
   // TODO(phase-2): Wire to PostHog Cloud (EU) anonymous analytics.

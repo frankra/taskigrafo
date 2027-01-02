@@ -1,7 +1,21 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { Trash2, User, X } from 'lucide-react';
-import { getValidParentOptions, PRIORITY_LABELS } from '../lib/tree';
+import { ArchiveRestore, History, Trash2, User, X } from 'lucide-react';
+import {
+  findArchivedTaskSuggestions,
+  getValidParentOptions,
+  PRIORITY_LABELS,
+} from '../lib/tree';
 import type { ListCollaborator, Priority, Task } from '../types/task';
+import { ArchivedTaskSuggestions } from './ArchivedTaskSuggestions';
+
+interface TaskModalSaveData {
+  title: string;
+  notes: string;
+  priority: Priority;
+  dueDate: string | null;
+  parentId: string | null;
+  assigneeEmail: string | null;
+}
 
 interface TaskModalProps {
   isOpen: boolean;
@@ -9,17 +23,14 @@ interface TaskModalProps {
   initialTask: Task | null;
   defaultParentId: string | null;
   tasks: Task[];
+  archivedTasks?: Task[];
+  liveMap?: Map<string, Task>;
+  reuseArchivedTasks?: boolean;
   collaborators?: ListCollaborator[];
   readOnly?: boolean;
   onClose: () => void;
-  onSave: (data: {
-    title: string;
-    notes: string;
-    priority: Priority;
-    dueDate: string | null;
-    parentId: string | null;
-    assigneeEmail: string | null;
-  }) => void;
+  onSave: (data: TaskModalSaveData) => void;
+  onReuseArchived?: (taskId: string, data: TaskModalSaveData) => void;
   onRequestDelete?: (task: Task) => void;
 }
 
@@ -58,10 +69,14 @@ export function TaskModal({
   initialTask,
   defaultParentId,
   tasks,
+  archivedTasks = [],
+  liveMap,
+  reuseArchivedTasks = false,
   collaborators = [],
   readOnly = false,
   onClose,
   onSave,
+  onReuseArchived,
   onRequestDelete,
 }: TaskModalProps) {
   const [title, setTitle] = useState('');
@@ -70,10 +85,26 @@ export function TaskModal({
   const [dueDate, setDueDate] = useState<string>('');
   const [parentId, setParentId] = useState<string | null>(null);
   const [assigneeEmail, setAssigneeEmail] = useState<string>('');
+  const [reusingTask, setReusingTask] = useState<Task | null>(null);
+  const [suggestionsDismissed, setSuggestionsDismissed] = useState(false);
+  const [highlightedIdx, setHighlightedIdx] = useState(-1);
   const titleRef = useRef<HTMLInputElement>(null);
+  const suggestionsVisibleRef = useRef(false);
+
+  const fallbackLiveMap = useMemo(() => {
+    if (liveMap) return liveMap;
+    const map = new Map<string, Task>();
+    for (const t of tasks) {
+      if (t.deletedAt === null) map.set(t.id, t);
+    }
+    return map;
+  }, [liveMap, tasks]);
 
   useEffect(() => {
     if (!isOpen) return;
+    setReusingTask(null);
+    setSuggestionsDismissed(false);
+    setHighlightedIdx(-1);
     if (mode === 'edit' && initialTask) {
       setTitle(initialTask.title);
       setNotes(initialTask.notes ?? '');
@@ -92,10 +123,46 @@ export function TaskModal({
     window.setTimeout(() => titleRef.current?.focus(), 20);
   }, [isOpen, mode, initialTask, defaultParentId]);
 
+  const archivedSuggestions = useMemo(() => {
+    if (
+      !isOpen ||
+      readOnly ||
+      mode !== 'create' ||
+      !reuseArchivedTasks ||
+      reusingTask !== null ||
+      suggestionsDismissed
+    ) {
+      return [];
+    }
+    return findArchivedTaskSuggestions(archivedTasks, title, 6);
+  }, [
+    archivedTasks,
+    isOpen,
+    mode,
+    readOnly,
+    reuseArchivedTasks,
+    reusingTask,
+    suggestionsDismissed,
+    title,
+  ]);
+
+  suggestionsVisibleRef.current = archivedSuggestions.length > 0;
+
+  useEffect(() => {
+    setHighlightedIdx(-1);
+  }, [title, archivedSuggestions.length]);
+
   useEffect(() => {
     if (!isOpen) return;
     const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') onClose();
+      if (e.key === 'Escape') {
+        if (suggestionsVisibleRef.current) {
+          setSuggestionsDismissed(true);
+          setHighlightedIdx(-1);
+          return;
+        }
+        onClose();
+      }
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
@@ -108,19 +175,59 @@ export function TaskModal({
 
   if (!isOpen) return null;
 
+  const handleSelectSuggestion = (archived: Task) => {
+    setReusingTask(archived);
+    setTitle(archived.title);
+    setNotes(archived.notes ?? '');
+    setPriority(archived.priority);
+    setDueDate('');
+    setAssigneeEmail(archived.assigneeEmail ?? '');
+    setSuggestionsDismissed(true);
+    setHighlightedIdx(-1);
+    window.setTimeout(() => titleRef.current?.focus(), 10);
+  };
+
+  const handleTitleKeyDown = (e: React.KeyboardEvent<HTMLInputElement>) => {
+    if (archivedSuggestions.length === 0) return;
+    if (e.key === 'ArrowDown') {
+      e.preventDefault();
+      setHighlightedIdx((prev) => (prev + 1) % archivedSuggestions.length);
+    } else if (e.key === 'ArrowUp') {
+      e.preventDefault();
+      setHighlightedIdx((prev) => (prev <= 0 ? archivedSuggestions.length - 1 : prev - 1));
+    } else if (e.key === 'Enter' && highlightedIdx >= 0 && highlightedIdx < archivedSuggestions.length) {
+      e.preventDefault();
+      handleSelectSuggestion(archivedSuggestions[highlightedIdx]);
+    }
+  };
+
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
     if (readOnly || !title.trim()) return;
-    onSave({
+    const payload: TaskModalSaveData = {
       title: title.trim(),
       notes,
       priority,
       dueDate: dueDate.trim() || null,
       parentId,
       assigneeEmail: assigneeEmail.trim() || null,
-    });
+    };
+    if (mode === 'create' && reusingTask && onReuseArchived) {
+      onReuseArchived(reusingTask.id, payload);
+    } else {
+      onSave(payload);
+    }
     onClose();
   };
+
+  const editOpenCount = initialTask?.openCount ?? 1;
+  const editClosedCount =
+    initialTask?.closedCount ?? (initialTask?.archivedAt != null ? 1 : 0);
+  const editLastClosedAt = initialTask?.lastClosedAt ?? initialTask?.archivedAt ?? null;
+  const showEditHistory =
+    mode === 'edit' &&
+    initialTask !== null &&
+    (editClosedCount > 0 || editOpenCount > 1 || editLastClosedAt !== null);
 
   return (
     <div
@@ -156,7 +263,7 @@ export function TaskModal({
         </div>
 
         <form onSubmit={handleSubmit} className="space-y-4 p-5">
-          <div>
+          <div className="relative">
             <label
               htmlFor="task-title"
               className="mb-1 block text-xs font-medium text-slate-700 dark:text-slate-300"
@@ -168,12 +275,45 @@ export function TaskModal({
               id="task-title"
               type="text"
               required
+              autoComplete="off"
               maxLength={300}
               value={title}
-              onChange={(e) => setTitle(e.target.value)}
+              onChange={(e) => {
+                setTitle(e.target.value);
+                setSuggestionsDismissed(false);
+              }}
+              onKeyDown={handleTitleKeyDown}
               placeholder="e.g., Design interactive tree layout"
               className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900 placeholder:text-slate-400 focus:border-indigo-500 focus:ring-2 focus:ring-indigo-100 focus:outline-none dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100 dark:placeholder:text-slate-500 dark:focus:ring-indigo-900/40"
             />
+            <ArchivedTaskSuggestions
+              suggestions={archivedSuggestions}
+              liveMap={fallbackLiveMap}
+              activeIndex={highlightedIdx}
+              onHoverIndex={setHighlightedIdx}
+              onSelect={handleSelectSuggestion}
+            />
+            {reusingTask && (
+              <div className="mt-2 flex items-center justify-between gap-2 rounded-lg border border-indigo-200 bg-indigo-50/70 px-2.5 py-1.5 text-[11px] text-indigo-800 dark:border-indigo-800/80 dark:bg-indigo-950/50 dark:text-indigo-200">
+                <span className="flex min-w-0 items-center gap-1.5">
+                  <ArchiveRestore className="h-3.5 w-3.5 shrink-0" />
+                  <span className="truncate">
+                    Reopening archived task (opened {reusingTask.openCount ?? 1}× · closed{' '}
+                    {reusingTask.closedCount ?? (reusingTask.archivedAt != null ? 1 : 0)}×)
+                  </span>
+                </span>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setReusingTask(null);
+                    setSuggestionsDismissed(true);
+                  }}
+                  className="shrink-0 font-medium text-indigo-700 underline hover:text-indigo-900 dark:text-indigo-300 dark:hover:text-indigo-100 cursor-pointer"
+                >
+                  Create new instead
+                </button>
+              </div>
+            )}
           </div>
 
           <div>
@@ -297,6 +437,28 @@ export function TaskModal({
             </div>
           )}
 
+          {showEditHistory && (
+            <div className="flex flex-wrap items-center gap-x-2 gap-y-1 rounded-lg bg-slate-50 px-3 py-1.5 text-[11px] text-slate-500 dark:bg-slate-950/60 dark:text-slate-400">
+              <History className="h-3.5 w-3.5 shrink-0 text-slate-400" />
+              <span>
+                Opened {editOpenCount}× · Closed {editClosedCount}×
+              </span>
+              {editLastClosedAt && (
+                <span>
+                  · Last closed{' '}
+                  {new Date(editLastClosedAt).toLocaleDateString(undefined, {
+                    month: 'short',
+                    day: 'numeric',
+                    year:
+                      new Date(editLastClosedAt).getFullYear() !== new Date().getFullYear()
+                        ? 'numeric'
+                        : undefined,
+                  })}
+                </span>
+              )}
+            </div>
+          )}
+
           <div className="flex items-center justify-between border-t border-slate-100 pt-3 dark:border-slate-800">
             {!readOnly && mode === 'edit' && initialTask && onRequestDelete ? (
               <button
@@ -328,7 +490,11 @@ export function TaskModal({
                   disabled={!title.trim()}
                   className="rounded-lg bg-slate-900 px-4 py-1.5 text-xs font-medium text-white transition-colors hover:bg-slate-800 disabled:opacity-40 dark:bg-indigo-600 dark:hover:bg-indigo-500 cursor-pointer"
                 >
-                  {mode === 'edit' ? 'Save Changes' : 'Create Task'}
+                  {mode === 'edit'
+                    ? 'Save Changes'
+                    : reusingTask
+                      ? 'Reopen Task'
+                      : 'Create Task'}
                 </button>
               )}
             </div>
