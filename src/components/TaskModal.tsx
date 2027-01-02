@@ -560,7 +560,7 @@ export function TaskModal({
                 <button
                   type="submit"
                   disabled={!title.trim()}
-                  className="rounded-lg bg-slate-900 px-4 py-1.5 text-xs font-medium text-white transition-colors hover:bg-slate-800 disabled:opacity-40 dark:bg-indigo-600 dark:hover:bg-indigo-500 cursor-pointer"
+                  className="btn-primary rounded-lg px-4 py-1.5 text-xs font-medium disabled:opacity-40"
                 >
                   {mode === 'edit'
                     ? 'Save Changes'

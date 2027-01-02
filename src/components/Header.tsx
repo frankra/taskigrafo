@@ -288,7 +288,7 @@ export function Header({
             <button
               type="button"
               onClick={onAddRootTask}
-              className="inline-flex h-8 shrink-0 items-center gap-1.5 rounded-lg bg-slate-900 px-3 text-xs font-medium text-white shadow-xs transition-colors hover:bg-slate-800 active:bg-slate-950 dark:bg-indigo-600 dark:hover:bg-indigo-500 cursor-pointer"
+              className="btn-primary inline-flex h-8 shrink-0 items-center gap-1.5 rounded-lg px-3 text-xs font-medium shadow-xs"
             >
               <Plus className="h-3.5 w-3.5" />
               <span className="hidden lg:inline">New Task</span>

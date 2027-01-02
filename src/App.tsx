@@ -375,7 +375,7 @@ export function App() {
           onClick={() => openCreateModal(null)}
           aria-label="New task"
           title="New task"
-          className={`fixed bottom-4 z-30 flex h-13 w-13 items-center justify-center rounded-full bg-slate-900 text-white shadow-lg transition-transform active:scale-95 dark:bg-indigo-600 sm:hidden cursor-pointer ${
+          className={`btn-primary fixed bottom-4 z-30 flex h-13 w-13 items-center justify-center rounded-full shadow-lg transition-transform active:scale-95 sm:hidden ${
             store.settings.fabPosition === 'left' ? 'left-4' : 'right-4'
           }`}
         >

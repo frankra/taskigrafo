@@ -1025,7 +1025,7 @@ export function ListView({
                 <button
                   type="submit"
                   disabled={!quickTitle.trim()}
-                  className="rounded-lg bg-slate-900 px-3 py-1.5 text-xs font-medium text-white transition-colors hover:bg-slate-800 disabled:opacity-35 dark:bg-indigo-600 dark:hover:bg-indigo-500 cursor-pointer"
+                  className="btn-primary rounded-lg px-3 py-1.5 text-xs font-medium disabled:opacity-35"
                 >
                   Add
                 </button>

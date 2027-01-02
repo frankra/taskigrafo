@@ -811,7 +811,7 @@ export function SettingsModal({
                         type="button"
                         onClick={onRunSync}
                         disabled={isSyncing}
-                        className="inline-flex items-center gap-1.5 rounded-lg bg-indigo-600 px-3.5 py-2 text-xs font-medium text-white transition-colors hover:bg-indigo-700 disabled:opacity-50 cursor-pointer"
+                        className="btn-primary inline-flex items-center gap-1.5 rounded-lg px-3.5 py-2 text-xs font-medium disabled:opacity-50"
                       >
                         <RefreshCw className={`h-3.5 w-3.5 ${isSyncing ? 'animate-spin' : ''}`} />
                         {isSyncing ? 'Syncing…' : 'Sync Now'}

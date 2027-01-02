@@ -851,7 +851,7 @@ export function GraphView({
               <button
                 type="button"
                 onClick={() => onAddSubtask(null)}
-                className="mt-3 inline-flex items-center gap-1.5 rounded-lg bg-slate-900 px-3.5 py-2 text-xs font-medium text-white hover:bg-slate-800 dark:bg-indigo-600 dark:hover:bg-indigo-500 cursor-pointer"
+                className="btn-primary mt-3 inline-flex items-center gap-1.5 rounded-lg px-3.5 py-2 text-xs font-medium"
               >
                 <Plus className="h-3.5 w-3.5" />
                 Create first task
@@ -1022,7 +1022,7 @@ export function GraphView({
                             e.stopPropagation();
                             setPreviewTask(task);
                           }}
-                          className="flex w-full items-center gap-1.5 rounded-lg border border-slate-100 bg-slate-50/90 px-2 py-1 text-left text-[10px] text-slate-600 hover:border-indigo-200 hover:bg-indigo-50/60 dark:border-slate-800 dark:bg-slate-800/60 dark:text-slate-300 cursor-pointer"
+                          className="flex w-full items-center gap-1.5 rounded-lg border border-slate-100 bg-slate-50/90 px-2 py-1 text-left text-[10px] text-slate-600 hover:border-indigo-200 hover:bg-indigo-50/60 dark:border-slate-800 dark:bg-slate-800/60 dark:text-slate-300 dark:hover:border-indigo-700 dark:hover:bg-indigo-950/60 cursor-pointer"
                         >
                           {node.notesSummary.hasImages ? (
                             <ImageIcon className="h-3 w-3 shrink-0 text-indigo-500 dark:text-indigo-400" />
@@ -1051,7 +1051,7 @@ export function GraphView({
                               }}
                               title="View full notes"
                               aria-label={`View full notes for ${task.title}`}
-                              className="absolute right-1 bottom-1 rounded bg-white/90 px-1.5 py-0.5 text-[9px] font-medium text-indigo-600 shadow-xs ring-1 ring-slate-200/80 hover:bg-indigo-50 dark:bg-slate-900/90 dark:text-indigo-300 dark:ring-slate-700 cursor-pointer"
+                              className="btn-soft-accent absolute right-1 bottom-1 rounded px-1.5 py-0.5 text-[9px] font-medium shadow-xs"
                             >
                               Expand
                             </button>
