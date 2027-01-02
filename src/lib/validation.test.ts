@@ -167,4 +167,30 @@ describe('validation', () => {
       }),
     ).toThrow(/lastClosedAt/i);
   });
+
+  it('validates and preserves per-list listSettings on snapshots', () => {
+    const res = validateSnapshotObject({
+      version: 1,
+      listId: 'groceries',
+      listName: 'Groceries',
+      listSettings: {
+        autoArchiveCompletedRoots: true,
+        autoArchiveCompletedSubtasks: true,
+        reuseArchivedTasks: true,
+      },
+      tasks: [makeTask({ id: 't1', listId: 'groceries' })],
+    });
+    expect(res.snapshot.listSettings).toEqual({
+      autoArchiveCompletedRoots: true,
+      autoArchiveCompletedSubtasks: true,
+      reuseArchivedTasks: true,
+    });
+
+    expect(() =>
+      validateSnapshotObject({
+        listSettings: { reuseArchivedTasks: 'yes' },
+        tasks: [],
+      }),
+    ).toThrow(/listSettings/i);
+  });
 });

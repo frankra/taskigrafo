@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { Loader2, LogOut, Mail, Plus, Trash2, Users, X } from 'lucide-react';
-import { DEFAULT_LIST_ID } from '../lib/db';
-import type { TaskList } from '../types/task';
+import { DEFAULT_LIST_ID, DEFAULT_LIST_SETTINGS } from '../lib/db';
+import type { ListBehaviorSettings, TaskList } from '../types/task';
 
 interface ListModalProps {
   isOpen: boolean;
@@ -12,10 +12,12 @@ interface ListModalProps {
   onClose: () => void;
   onCreateList: (input: {
     name: string;
+    settings?: ListBehaviorSettings;
     shareWithDrive?: boolean;
     sharedWith?: string[];
   }) => Promise<void>;
   onRenameList: (listId: string, newName: string) => Promise<void>;
+  onUpdateListSettings: (listId: string, settings: ListBehaviorSettings) => Promise<void>;
   onDeleteList: (listId: string) => Promise<void>;
   onShareListWithEmail: (
     listId: string,
@@ -47,11 +49,15 @@ export function ListModal({
   onClose,
   onCreateList,
   onRenameList,
+  onUpdateListSettings,
   onDeleteList,
   onShareListWithEmail,
   onRemoveCollaborator,
 }: ListModalProps) {
   const [name, setName] = useState('');
+  const [behavior, setBehavior] = useState<ListBehaviorSettings>(() => ({
+    ...DEFAULT_LIST_SETTINGS,
+  }));
   const [shareEnabled, setShareEnabled] = useState(false);
   const [emailInput, setEmailInput] = useState('');
   const [inviteRole, setInviteRole] = useState<'writer' | 'reader'>('writer');
@@ -67,11 +73,13 @@ export function ListModal({
     if (!isOpen) return;
     if (mode === 'edit' && initialList) {
       setName(initialList.name);
+      setBehavior({ ...DEFAULT_LIST_SETTINGS, ...initialList.settings });
       const existingEmails = initialList.sharedWith ?? [];
       setEmails(existingEmails);
       setShareEnabled(existingEmails.length > 0 || initialList.syncMode === 'shared-drive');
     } else {
       setName('');
+      setBehavior({ ...DEFAULT_LIST_SETTINGS });
       setEmails([]);
       setShareEnabled(false);
     }
@@ -169,11 +177,22 @@ export function ListModal({
             : emails;
         await onCreateList({
           name: trimmed,
+          settings: behavior,
           shareWithDrive: shareEnabled,
           sharedWith: shareEnabled ? finalEmails : undefined,
         });
       } else if (initialList && isOwner) {
-        await onRenameList(initialList.id, trimmed);
+        if (trimmed !== initialList.name) {
+          await onRenameList(initialList.id, trimmed);
+        }
+        const prevBehavior = { ...DEFAULT_LIST_SETTINGS, ...initialList.settings };
+        if (
+          behavior.autoArchiveCompletedRoots !== prevBehavior.autoArchiveCompletedRoots ||
+          behavior.autoArchiveCompletedSubtasks !== prevBehavior.autoArchiveCompletedSubtasks ||
+          behavior.reuseArchivedTasks !== prevBehavior.reuseArchivedTasks
+        ) {
+          await onUpdateListSettings(initialList.id, behavior);
+        }
       }
       onClose();
     } catch (err) {
@@ -249,6 +268,128 @@ export function ListModal({
               placeholder="e.g., Work, Home Renovation, Groceries"
               className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900 placeholder:text-slate-400 focus:border-indigo-500 focus:ring-2 focus:ring-indigo-100 focus:outline-none disabled:opacity-60 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100 dark:placeholder:text-slate-500 dark:focus:ring-indigo-900/40"
             />
+          </div>
+
+          {/* Per-list Task Behavior Settings */}
+          <div className="space-y-3 rounded-xl border border-slate-200 p-3.5 dark:border-slate-800">
+            <div className="flex items-center justify-between gap-2">
+              <span className="text-xs font-semibold text-slate-900 dark:text-slate-100">
+                Task Behavior
+              </span>
+              {!isOwner && (
+                <span className="text-[10px] font-medium text-slate-400 dark:text-slate-500">
+                  Managed by list owner
+                </span>
+              )}
+            </div>
+
+            <div className="flex items-center justify-between gap-3">
+              <div>
+                <div className="text-xs font-medium text-slate-800 dark:text-slate-200">
+                  Auto-archive completed root tasks
+                </div>
+                <div className="text-[11px] text-slate-500 dark:text-slate-400">
+                  Move completed root tasks out of the active view automatically.
+                </div>
+              </div>
+              <button
+                type="button"
+                role="switch"
+                disabled={!isOwner || busy}
+                aria-checked={behavior.autoArchiveCompletedRoots}
+                onClick={() =>
+                  setBehavior((prev) => ({
+                    ...prev,
+                    autoArchiveCompletedRoots: !prev.autoArchiveCompletedRoots,
+                  }))
+                }
+                className={`relative inline-flex h-5 w-9 shrink-0 rounded-full border-2 border-transparent transition-colors disabled:opacity-50 ${
+                  isOwner && !busy ? 'cursor-pointer' : 'cursor-default'
+                } ${
+                  behavior.autoArchiveCompletedRoots
+                    ? 'bg-indigo-600'
+                    : 'bg-slate-300 dark:bg-slate-600'
+                }`}
+              >
+                <span
+                  className={`inline-block h-4 w-4 rounded-full bg-white shadow transition-transform ${
+                    behavior.autoArchiveCompletedRoots ? 'translate-x-4' : 'translate-x-0'
+                  }`}
+                />
+              </button>
+            </div>
+
+            <div className="flex items-center justify-between gap-3 border-t border-slate-100 pt-2.5 dark:border-slate-800">
+              <div>
+                <div className="text-xs font-medium text-slate-800 dark:text-slate-200">
+                  Auto-archive completed subtasks
+                </div>
+                <div className="text-[11px] text-slate-500 dark:text-slate-400">
+                  Archive completed subtasks while remembering their parent task.
+                </div>
+              </div>
+              <button
+                type="button"
+                role="switch"
+                disabled={!isOwner || busy}
+                aria-checked={behavior.autoArchiveCompletedSubtasks}
+                onClick={() =>
+                  setBehavior((prev) => ({
+                    ...prev,
+                    autoArchiveCompletedSubtasks: !prev.autoArchiveCompletedSubtasks,
+                  }))
+                }
+                className={`relative inline-flex h-5 w-9 shrink-0 rounded-full border-2 border-transparent transition-colors disabled:opacity-50 ${
+                  isOwner && !busy ? 'cursor-pointer' : 'cursor-default'
+                } ${
+                  behavior.autoArchiveCompletedSubtasks
+                    ? 'bg-indigo-600'
+                    : 'bg-slate-300 dark:bg-slate-600'
+                }`}
+              >
+                <span
+                  className={`inline-block h-4 w-4 rounded-full bg-white shadow transition-transform ${
+                    behavior.autoArchiveCompletedSubtasks ? 'translate-x-4' : 'translate-x-0'
+                  }`}
+                />
+              </button>
+            </div>
+
+            <div className="flex items-center justify-between gap-3 border-t border-slate-100 pt-2.5 dark:border-slate-800">
+              <div>
+                <div className="text-xs font-medium text-slate-800 dark:text-slate-200">
+                  Reuse archived tasks
+                </div>
+                <div className="text-[11px] text-slate-500 dark:text-slate-400">
+                  Suggest matching archived tasks as you type to reopen them in place.
+                </div>
+              </div>
+              <button
+                type="button"
+                role="switch"
+                disabled={!isOwner || busy}
+                aria-checked={behavior.reuseArchivedTasks}
+                onClick={() =>
+                  setBehavior((prev) => ({
+                    ...prev,
+                    reuseArchivedTasks: !prev.reuseArchivedTasks,
+                  }))
+                }
+                className={`relative inline-flex h-5 w-9 shrink-0 rounded-full border-2 border-transparent transition-colors disabled:opacity-50 ${
+                  isOwner && !busy ? 'cursor-pointer' : 'cursor-default'
+                } ${
+                  behavior.reuseArchivedTasks
+                    ? 'bg-indigo-600'
+                    : 'bg-slate-300 dark:bg-slate-600'
+                }`}
+              >
+                <span
+                  className={`inline-block h-4 w-4 rounded-full bg-white shadow transition-transform ${
+                    behavior.reuseArchivedTasks ? 'translate-x-4' : 'translate-x-0'
+                  }`}
+                />
+              </button>
+            </div>
           </div>
 
           {/* Share with other Google Drive users */}

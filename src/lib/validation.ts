@@ -1,4 +1,4 @@
-import type { DbSnapshot, Priority, Task } from '../types/task';
+import type { DbSnapshot, ListBehaviorSettings, Priority, Task } from '../types/task';
 import { mergeTaskSets } from './tree';
 
 export const MAX_SNAPSHOT_BYTES = 5 * 1024 * 1024; // 5 MB
@@ -227,11 +227,39 @@ export function validateSnapshotObject(raw: unknown): ValidatedSnapshotResult {
       ? raw.listName.trim().slice(0, 100)
       : undefined;
 
+  let listSettings: ListBehaviorSettings | undefined;
+  if (raw.listSettings !== undefined && raw.listSettings !== null) {
+    if (!isPlainRecord(raw.listSettings)) {
+      throw new Error('Invalid backup file: "listSettings" must be an object if provided.');
+    }
+    const s = raw.listSettings;
+    if (
+      (s.autoArchiveCompletedRoots !== undefined &&
+        typeof s.autoArchiveCompletedRoots !== 'boolean') ||
+      (s.autoArchiveCompletedSubtasks !== undefined &&
+        typeof s.autoArchiveCompletedSubtasks !== 'boolean') ||
+      (s.reuseArchivedTasks !== undefined && typeof s.reuseArchivedTasks !== 'boolean')
+    ) {
+      throw new Error('Invalid backup file: "listSettings" fields must be booleans.');
+    }
+    listSettings = {
+      autoArchiveCompletedRoots:
+        typeof s.autoArchiveCompletedRoots === 'boolean' ? s.autoArchiveCompletedRoots : true,
+      autoArchiveCompletedSubtasks:
+        typeof s.autoArchiveCompletedSubtasks === 'boolean'
+          ? s.autoArchiveCompletedSubtasks
+          : false,
+      reuseArchivedTasks:
+        typeof s.reuseArchivedTasks === 'boolean' ? s.reuseArchivedTasks : false,
+    };
+  }
+
   return {
     snapshot: {
       version: 1,
       ...(listId ? { listId } : {}),
       ...(listName ? { listName } : {}),
+      ...(listSettings ? { listSettings } : {}),
       exportedAt:
         typeof raw.exportedAt === 'number' && Number.isFinite(raw.exportedAt)
           ? raw.exportedAt

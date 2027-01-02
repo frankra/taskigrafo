@@ -252,7 +252,7 @@ export function App() {
             collapsedIds={store.collapsedIds}
             visibleTaskIds={visibleActiveTaskIds}
             visibleArchivedTaskIds={visibleArchivedTaskIds}
-            reuseArchivedTasks={store.settings.reuseArchivedTasks}
+            reuseArchivedTasks={store.activeListSettings.reuseArchivedTasks}
             focusQuickAddSignal={focusQuickAddSignal}
             collaborators={store.activeList?.collaborators}
             readOnly={store.isActiveListReadOnly}
@@ -295,6 +295,7 @@ export function App() {
           await store.createList(input);
         }}
         onRenameList={store.renameList}
+        onUpdateListSettings={store.updateListSettings}
         onDeleteList={store.deleteList}
         onShareListWithEmail={store.shareListWithEmail}
         onRemoveCollaborator={store.removeListCollaborator}
@@ -310,7 +311,7 @@ export function App() {
         tasks={store.tasks}
         archivedTasks={store.archivedTasks}
         liveMap={store.liveMap}
-        reuseArchivedTasks={store.settings.reuseArchivedTasks}
+        reuseArchivedTasks={store.activeListSettings.reuseArchivedTasks}
         collaborators={store.activeList?.collaborators}
         readOnly={store.isActiveListReadOnly}
         onClose={() => setTaskModal((prev) => ({ ...prev, open: false }))}
@@ -360,9 +361,6 @@ export function App() {
         onSetSyncIntervalSeconds={(sec) => void store.setSyncIntervalSeconds(sec)}
         onSetTheme={(theme) => void store.setTheme(theme)}
         onSetFabPosition={(pos) => void store.setFabPosition(pos)}
-        onToggleAutoArchiveCompletedRoots={() => void store.toggleAutoArchiveCompletedRoots()}
-        onToggleAutoArchiveCompletedSubtasks={() => void store.toggleAutoArchiveCompletedSubtasks()}
-        onToggleReuseArchivedTasks={() => void store.toggleReuseArchivedTasks()}
         onExportJson={store.exportSnapshotJson}
         onImportJson={store.importSnapshotJson}
         onLoadSampleData={store.loadSampleData}

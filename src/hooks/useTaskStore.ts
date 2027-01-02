@@ -3,6 +3,7 @@ import {
   clearAllTasks,
   createDefaultTaskList,
   DEFAULT_LIST_ID,
+  DEFAULT_LIST_SETTINGS,
   DEFAULT_SETTINGS,
   DEFAULT_SYNC_META,
   getAllTasks,
@@ -83,6 +84,7 @@ import type {
   DbSnapshot,
   DeleteSubtreeStrategy,
   FabPosition,
+  ListBehaviorSettings,
   Priority,
   SyncMeta,
   SyncStatusKind,
@@ -268,11 +270,28 @@ export function useTaskStore() {
 
         if (!active) return;
 
-        const initialLists =
+        const legacyListBehavior: ListBehaviorSettings = {
+          autoArchiveCompletedRoots: loadedSettings.autoArchiveCompletedRoots,
+          autoArchiveCompletedSubtasks: loadedSettings.autoArchiveCompletedSubtasks,
+          reuseArchivedTasks: loadedSettings.reuseArchivedTasks,
+        };
+
+        const rawLists =
           loadedLists && loadedLists.length > 0
             ? loadedLists
-            : [createDefaultTaskList(loadedMeta)];
-        if (!loadedLists || loadedLists.length === 0) {
+            : [createDefaultTaskList(loadedMeta, legacyListBehavior)];
+
+        // Migrate any existing lists missing per-list behavior settings from legacy global AppSettings
+        let needsListSave = !loadedLists || loadedLists.length === 0;
+        const initialLists = rawLists.map((l) => {
+          if (l.settings) return l;
+          needsListSave = true;
+          return {
+            ...l,
+            settings: { ...legacyListBehavior },
+          };
+        });
+        if (needsListSave) {
           await saveTaskLists(initialLists);
         }
 
@@ -343,6 +362,14 @@ export function useTaskStore() {
   const activeList = useMemo(
     () => lists.find((l) => l.id === activeListId) ?? lists[0],
     [activeListId, lists],
+  );
+
+  const activeListSettings: ListBehaviorSettings = useMemo(
+    () => ({
+      ...DEFAULT_LIST_SETTINGS,
+      ...activeList?.settings,
+    }),
+    [activeList?.settings],
   );
 
   const isActiveListReadOnly = activeList?.role === 'reader';
@@ -710,11 +737,18 @@ export function useTaskStore() {
       const now = Date.now();
       const stats = getSubtreeStats(taskId, childrenMap);
       const wasOverdue = visualStates.get(taskId) === 'overdue';
+      const ownerList = listsRef.current.find(
+        (l) => l.id === (existing.listId ?? activeListIdRef.current),
+      );
+      const listBehavior: ListBehaviorSettings = {
+        ...DEFAULT_LIST_SETTINGS,
+        ...ownerList?.settings,
+      };
       const shouldAutoArchive =
         nextCompleted &&
         (existing.parentId === null
-          ? settings.autoArchiveCompletedRoots
-          : settings.autoArchiveCompletedSubtasks);
+          ? listBehavior.autoArchiveCompletedRoots
+          : listBehavior.autoArchiveCompletedSubtasks);
       const prevClosedCount = existing.closedCount ?? 0;
       const shortTitle = truncateTitle(existing.title, 36);
 
@@ -775,8 +809,6 @@ export function useTaskStore() {
       dismissToast,
       liveMap,
       pushToast,
-      settings.autoArchiveCompletedRoots,
-      settings.autoArchiveCompletedSubtasks,
       undoHistoryEntryById,
       updateTaskInternal,
       visualStates,
@@ -1352,11 +1384,16 @@ export function useTaskStore() {
   const createList = useCallback(
     async (input: {
       name: string;
+      settings?: ListBehaviorSettings;
       shareWithDrive?: boolean;
       sharedWith?: string[];
     }): Promise<TaskList> => {
       const now = Date.now();
       const trimmedName = input.name.trim().slice(0, 60) || 'Untitled List';
+      const resolvedSettings: ListBehaviorSettings = {
+        ...DEFAULT_LIST_SETTINGS,
+        ...input.settings,
+      };
       const cleanedEmails = Array.from(
         new Set(
           (input.sharedWith ?? [])
@@ -1376,6 +1413,7 @@ export function useTaskStore() {
           version: 1,
           listId,
           listName: trimmedName,
+          listSettings: resolvedSettings,
           exportedAt: now,
           tasks: [],
         };
@@ -1409,6 +1447,7 @@ export function useTaskStore() {
           updatedAt: now,
           role: 'owner',
           syncMode: 'shared-drive',
+          settings: resolvedSettings,
           driveFileId: created.fileId,
           driveEtag: created.etag,
           lastSyncedAt: now,
@@ -1449,6 +1488,7 @@ export function useTaskStore() {
         updatedAt: now,
         role: 'owner',
         syncMode: 'personal-drive',
+        settings: resolvedSettings,
         driveFileId: null,
         driveEtag: null,
         lastSyncedAt: null,
@@ -1502,6 +1542,7 @@ export function useTaskStore() {
           version: 1,
           listId: target.id,
           listName: target.name,
+          listSettings: { ...DEFAULT_LIST_SETTINGS, ...target.settings },
           exportedAt: Date.now(),
           tasks: pruneOldTombstones(listTasks),
         };
@@ -1623,6 +1664,7 @@ export function useTaskStore() {
         updatedAt: now,
         role: access.myRole,
         syncMode: 'shared-drive',
+        settings: { ...DEFAULT_LIST_SETTINGS, ...outcome.remoteListSettings },
         driveFileId: picked.fileId,
         driveEtag: outcome.metaPatch.driveEtag ?? null,
         lastSyncedAt: now,
@@ -1684,6 +1726,31 @@ export function useTaskStore() {
       await applySyncMetaUpdate((prev) => ({ ...prev, localRevision: prev.localRevision + 1 }));
     },
     [applyListsUpdate, applySyncMetaUpdate],
+  );
+
+  const updateListSettings = useCallback(
+    async (listId: string, nextBehavior: ListBehaviorSettings) => {
+      const target = listsRef.current.find((l) => l.id === listId);
+      if (!target || target.role !== 'owner') {
+        pushToast('Only the list owner can change list behavior settings.', 'warning');
+        return;
+      }
+      const now = Date.now();
+      await applyListsUpdate((prev) =>
+        prev.map((l) =>
+          l.id === listId
+            ? {
+                ...l,
+                settings: { ...DEFAULT_LIST_SETTINGS, ...nextBehavior },
+                updatedAt: now,
+                localRevision: l.localRevision + 1,
+              }
+            : l,
+        ),
+      );
+      await applySyncMetaUpdate((prev) => ({ ...prev, localRevision: prev.localRevision + 1 }));
+    },
+    [applyListsUpdate, applySyncMetaUpdate, pushToast],
   );
 
   const deleteList = useCallback(
@@ -1958,6 +2025,8 @@ export function useTaskStore() {
                 : getDriveFilenameForList(list.id),
               listId: list.id,
               listName: list.name,
+              listSettings: { ...DEFAULT_LIST_SETTINGS, ...list.settings },
+              isOwner: liveRole === 'owner',
               readOnly: liveRole === 'reader',
               space: isSharedDrive ? 'drive' : 'appDataFolder',
             },
@@ -2018,6 +2087,10 @@ export function useTaskStore() {
               return {
                 ...l,
                 name: outcome.remoteListName && !hasPendingForList ? outcome.remoteListName : l.name,
+                settings:
+                  outcome.remoteListSettings && (liveRole !== 'owner' || !hasPendingForList)
+                    ? { ...DEFAULT_LIST_SETTINGS, ...outcome.remoteListSettings }
+                    : l.settings,
                 role: liveRole,
                 collaborators: liveCollaborators,
                 sharedWith: liveCollaborators
@@ -2351,6 +2424,7 @@ export function useTaskStore() {
       version: 1,
       listId: currentListId,
       listName: currentList?.name,
+      listSettings: { ...DEFAULT_LIST_SETTINGS, ...currentList?.settings },
       exportedAt: Date.now(),
       tasks: tasksRef.current.filter(
         (t) => (t.listId ?? DEFAULT_LIST_ID) === currentListId && t.deletedAt === null,
@@ -2462,6 +2536,7 @@ export function useTaskStore() {
     lists,
     activeListId,
     activeList,
+    activeListSettings,
     isActiveListReadOnly,
     listTaskCounts,
     hasAnyUnreadListUpdates,
@@ -2490,6 +2565,7 @@ export function useTaskStore() {
     selectList,
     createList,
     renameList,
+    updateListSettings,
     deleteList,
     shareListWithEmail,
     removeListCollaborator,

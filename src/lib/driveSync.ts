@@ -1,4 +1,11 @@
-import type { DbSnapshot, ListCollaborator, ListRole, SyncMeta, Task } from '../types/task';
+import type {
+  DbSnapshot,
+  ListBehaviorSettings,
+  ListCollaborator,
+  ListRole,
+  SyncMeta,
+  Task,
+} from '../types/task';
 import { generateId, mergeTaskSets, pruneOldTombstones } from './tree';
 import { parseAndValidateSnapshotJson } from './validation';
 
@@ -496,6 +503,8 @@ export interface SyncOutcome {
   remoteChanged: boolean;
   /** Optional list name carried inside the remote snapshot */
   remoteListName?: string;
+  /** Optional per-list behavior settings carried inside the remote snapshot */
+  remoteListSettings?: ListBehaviorSettings;
 }
 
 export interface SyncOptions {
@@ -508,6 +517,9 @@ export interface SyncOptions {
   filename?: string;
   listId?: string;
   listName?: string;
+  listSettings?: ListBehaviorSettings;
+  /** Whether the local user owns this list (only owners overwrite remote listSettings) */
+  isOwner?: boolean;
   /** When true (viewer on a shared list), pull only and never attempt PATCH */
   readOnly?: boolean;
   /** Storage location: hidden appDataFolder (default) or visible Drive (shared lists) */
@@ -578,6 +590,7 @@ export async function syncWithGoogleDrive(
       version: 1,
       ...(options.listId ? { listId: options.listId } : {}),
       ...(options.listName ? { listName: options.listName } : {}),
+      ...(options.listSettings ? { listSettings: options.listSettings } : {}),
       exportedAt: Date.now(),
       tasks: pruned,
     };
@@ -624,6 +637,7 @@ export async function syncWithGoogleDrive(
   const firstMerge = mergeTaskSets(localTasks, remote.snapshot.tasks);
   const prunedMerged = pruneOldTombstones(firstMerge.merged);
   const remoteListName = remote.snapshot.listName;
+  const remoteListSettings = remote.snapshot.listSettings;
 
   // Read-only viewers (or idle pulls with no diffs) never attempt PATCH
   if (
@@ -650,6 +664,7 @@ export async function syncWithGoogleDrive(
         options.readOnly ? pruneOldTombstones(remote.snapshot.tasks) : prunedMerged,
       ),
       remoteListName,
+      remoteListSettings,
     };
   }
 
@@ -659,13 +674,19 @@ export async function syncWithGoogleDrive(
   let totalOrphansPromoted = firstMerge.orphansPromoted;
   let totalConflictsResolved = firstMerge.conflictsResolved;
   let latestRemoteListName = remoteListName;
+  let latestRemoteListSettings = remoteListSettings;
 
   const MAX_PRECONDITION_RETRIES = 3;
   for (let attempt = 0; attempt <= MAX_PRECONDITION_RETRIES; attempt += 1) {
+    const effectiveListSettings =
+      options.isOwner === false
+        ? (latestRemoteListSettings ?? options.listSettings)
+        : (options.listSettings ?? latestRemoteListSettings);
     const snapshot: DbSnapshot = {
       version: 1,
       ...(options.listId ? { listId: options.listId } : {}),
       ...(options.listName ? { listName: options.listName } : {}),
+      ...(effectiveListSettings ? { listSettings: effectiveListSettings } : {}),
       exportedAt: Date.now(),
       tasks: currentMerged,
     };
@@ -686,6 +707,7 @@ export async function syncWithGoogleDrive(
         direction: attempt > 0 || remote.snapshot.tasks.length > 0 ? 'merged' : 'pushed',
         remoteChanged: tasksDiffer(localTasks, currentMerged),
         remoteListName: latestRemoteListName,
+        remoteListSettings: latestRemoteListSettings,
       };
     }
 
@@ -707,6 +729,9 @@ export async function syncWithGoogleDrive(
     totalConflictsResolved += retryMerge.conflictsResolved;
     if (retryRemote.snapshot.listName) {
       latestRemoteListName = retryRemote.snapshot.listName;
+    }
+    if (retryRemote.snapshot.listSettings) {
+      latestRemoteListSettings = retryRemote.snapshot.listSettings;
     }
   }
 

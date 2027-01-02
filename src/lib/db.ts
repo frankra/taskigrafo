@@ -1,5 +1,11 @@
 import { openDB, type DBSchema, type IDBPDatabase } from 'idb';
-import type { AppSettings, SyncMeta, Task, TaskList } from '../types/task';
+import type {
+  AppSettings,
+  ListBehaviorSettings,
+  SyncMeta,
+  Task,
+  TaskList,
+} from '../types/task';
 
 interface TaskGraphDB extends DBSchema {
   tasks: {
@@ -26,7 +32,16 @@ const TASK_LISTS_KEY = 'taskLists';
 
 export const DEFAULT_LIST_ID = 'default';
 
-export function createDefaultTaskList(legacyMeta?: Partial<SyncMeta>): TaskList {
+export const DEFAULT_LIST_SETTINGS: ListBehaviorSettings = {
+  autoArchiveCompletedRoots: true,
+  autoArchiveCompletedSubtasks: false,
+  reuseArchivedTasks: false,
+};
+
+export function createDefaultTaskList(
+  legacyMeta?: Partial<SyncMeta>,
+  initialSettings?: Partial<ListBehaviorSettings>,
+): TaskList {
   const now = Date.now();
   return {
     id: DEFAULT_LIST_ID,
@@ -35,6 +50,7 @@ export function createDefaultTaskList(legacyMeta?: Partial<SyncMeta>): TaskList 
     updatedAt: now,
     role: 'owner',
     syncMode: 'personal-drive',
+    settings: { ...DEFAULT_LIST_SETTINGS, ...initialSettings },
     driveFileId: legacyMeta?.driveFileId ?? null,
     driveEtag: legacyMeta?.driveEtag ?? null,
     lastSyncedAt: legacyMeta?.lastSyncedAt ?? null,

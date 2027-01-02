@@ -27,6 +27,15 @@ export interface ListCollaborator {
   role: ListRole;
 }
 
+export interface ListBehaviorSettings {
+  /** Automatically archive root tasks when marked completed */
+  autoArchiveCompletedRoots: boolean;
+  /** Automatically archive subtasks when marked completed */
+  autoArchiveCompletedSubtasks: boolean;
+  /** Suggest matching archived tasks during creation so they can be reopened and reused */
+  reuseArchivedTasks: boolean;
+}
+
 export interface TaskList {
   id: string;
   name: string;
@@ -34,6 +43,8 @@ export interface TaskList {
   updatedAt: number;
   role: ListRole;
   syncMode: ListSyncMode;
+  /** Per-list task behavior settings (synced for shared lists; owner-editable) */
+  settings?: ListBehaviorSettings;
   /** Google Drive file ID for this list's JSON file */
   driveFileId: string | null;
   /** Last known ETag from Google Drive for If-Match concurrency control */
@@ -87,6 +98,7 @@ export interface DbSnapshot {
   version: 1;
   listId?: string;
   listName?: string;
+  listSettings?: ListBehaviorSettings;
   exportedAt: number;
   tasks: Task[];
 }
