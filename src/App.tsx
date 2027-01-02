@@ -70,6 +70,11 @@ export function App() {
     deleteTarget !== null ||
     bugReport.open;
 
+  // Defer background auto-sync while any dialog is open so typing & focus are never disrupted
+  useEffect(() => {
+    store.setAutoSyncDeferred(hasModalOpen);
+  }, [hasModalOpen, store.setAutoSyncDeferred]);
+
   const buildCurrentBugContext = useCallback(
     (trigger: BugReportContext['trigger']): BugReportContext => {
       const openModal = taskModal.open

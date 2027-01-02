@@ -21,12 +21,16 @@ export function BugReportModal({ isOpen, context, onClose }: BugReportModalProps
   const [description, setDescription] = useState('');
   const [copied, setCopied] = useState(false);
 
+  // Reset form state only when the dialog opens (never on parent re-renders)
   useEffect(() => {
     if (!isOpen) return;
     setSummary('');
     setDescription('');
     setCopied(false);
+  }, [isOpen]);
 
+  useEffect(() => {
+    if (!isOpen) return;
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape') onClose();
     };

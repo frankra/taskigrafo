@@ -169,6 +169,9 @@ export function useTaskStore() {
   } | null>(null);
   const [nowMs, setNowMs] = useState(() => Date.now());
   const syncInFlightRef = useRef(false);
+  const [autoSyncDeferred, setAutoSyncDeferredState] = useState(false);
+  const autoSyncDeferredRef = useRef(false);
+  const deferredPollPendingRef = useRef(false);
   /** Monotonic timestamp floor to guard LWW against clock skew across collaborators */
   const maxSeenTimestampRef = useRef(0);
   /** Bumped on destructive full-state replacements or Drive disconnect to abort stale sync commits */
@@ -2569,19 +2572,33 @@ export function useTaskStore() {
     pushToast('Disconnected Google Drive. Local tasks remain intact.', 'info');
   }, [accessToken, applyListsUpdate, applySyncMetaUpdate, pushToast]);
 
+  const setAutoSyncDeferred = useCallback((deferred: boolean) => {
+    autoSyncDeferredRef.current = deferred;
+    setAutoSyncDeferredState(deferred);
+  }, []);
+
   // Auto-sync 1: Debounced push (~4s) after local edits while session is active
-  // Waits until any in-flight sync finishes so edits made during sync are pushed right after.
+  // Deferred while any dialog is open so background sync never disrupts typing or focus.
   useEffect(() => {
     if (
       !loaded ||
       !settings.autoSyncEnabled ||
       !isDriveConnected ||
       !hasUnsyncedChanges ||
-      isSyncing
+      isSyncing ||
+      autoSyncDeferred
     ) {
       return;
     }
     const timer = window.setTimeout(() => {
+      if (
+        autoSyncDeferredRef.current ||
+        (typeof document !== 'undefined' &&
+          Boolean(document.querySelector('[role="dialog"], [role="alertdialog"]')))
+      ) {
+        deferredPollPendingRef.current = true;
+        return;
+      }
       void performDriveSync({
         silent: true,
         allowAuthPrompt: false,
@@ -2595,16 +2612,26 @@ export function useTaskStore() {
     isDriveConnected,
     hasUnsyncedChanges,
     isSyncing,
+    autoSyncDeferred,
     syncMeta.localRevision,
     performDriveSync,
   ]);
 
   // Auto-sync 2: Configurable periodic poll (default 10s) while tab is visible + focus/online/offline hooks
+  // Deferred while any dialog is open, then flushed immediately once all dialogs close.
   useEffect(() => {
     if (!loaded || !settings.autoSyncEnabled || !isDriveConnected) return;
 
     const triggerBackgroundSync = () => {
       if (document.visibilityState !== 'visible') return;
+      if (
+        autoSyncDeferredRef.current ||
+        Boolean(document.querySelector('[role="dialog"], [role="alertdialog"]'))
+      ) {
+        deferredPollPendingRef.current = true;
+        return;
+      }
+      deferredPollPendingRef.current = false;
       const meta = syncMetaRef.current;
       const pendingLocal = meta.localRevision > meta.lastSyncedRevision;
       void performDriveSync({
@@ -2613,6 +2640,11 @@ export function useTaskStore() {
         skipUploadIfUnchanged: !pendingLocal,
       });
     };
+
+    // If a poll was skipped while a dialog was open, flush it now that dialogs are closed
+    if (!autoSyncDeferred && deferredPollPendingRef.current) {
+      triggerBackgroundSync();
+    }
 
     const intervalMs = Math.max(5, settings.syncIntervalSeconds || 10) * 1000;
     const interval = window.setInterval(triggerBackgroundSync, intervalMs);
@@ -2642,6 +2674,7 @@ export function useTaskStore() {
     settings.autoSyncEnabled,
     settings.syncIntervalSeconds,
     isDriveConnected,
+    autoSyncDeferred,
     applySyncMetaUpdate,
     performDriveSync,
   ]);
@@ -2886,6 +2919,7 @@ export function useTaskStore() {
     setSyncIntervalSeconds,
     toggleAnalytics,
     runDriveSync,
+    setAutoSyncDeferred,
     refreshDriveSession,
     signInDrive,
     signOutDrive,
