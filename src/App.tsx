@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { Eye, Plus, X } from 'lucide-react';
 import { DeleteModal } from './components/DeleteModal';
 import { GraphView } from './components/GraphView';
@@ -45,6 +45,39 @@ export function App() {
     if (!deleteTarget) return { directCount: 0, totalCount: 0 };
     return getSubtreeStats(deleteTarget.id, store.childrenMap);
   }, [deleteTarget, store.childrenMap]);
+
+  const hasModalOpen =
+    taskModal.open || settingsOpen || syncSessionOpen || listModal.open || deleteTarget !== null;
+
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (hasModalOpen || store.isActiveListReadOnly) return;
+      if (!(e.ctrlKey || e.metaKey) || e.altKey) return;
+
+      const target = e.target as HTMLElement | null;
+      if (
+        target &&
+        (target.tagName === 'INPUT' ||
+          target.tagName === 'TEXTAREA' ||
+          target.tagName === 'SELECT' ||
+          target.isContentEditable)
+      ) {
+        return;
+      }
+
+      const key = e.key.toLowerCase();
+      if (key === 'z' && !e.shiftKey) {
+        e.preventDefault();
+        void store.undo();
+      } else if ((key === 'y' && !e.shiftKey) || (key === 'z' && e.shiftKey)) {
+        e.preventDefault();
+        void store.redo();
+      }
+    };
+
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [hasModalOpen, store]);
 
   const openCreateModal = (parentId: string | null) => {
     setTaskModal({ open: true, mode: 'create', task: null, defaultParentId: parentId });

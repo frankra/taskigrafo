@@ -111,6 +111,22 @@ export interface TaskInput {
   assigneeEmail?: string | null;
 }
 
+interface HistoryEntry {
+  id: number;
+  listId: string;
+  label: string;
+  before: Task[];
+  after: Task[];
+  expandOnUndo?: string | null;
+  expandOnRedo?: string | null;
+}
+
+const MAX_HISTORY_ENTRIES = 50;
+
+function truncateTitle(title: string, maxLen: number = 32): string {
+  return title.length > maxLen ? `${title.slice(0, maxLen)}…` : title;
+}
+
 function isNetworkError(err: unknown): boolean {
   if (typeof navigator !== 'undefined' && !navigator.onLine) return true;
   if (err instanceof TypeError) return true;
@@ -163,6 +179,21 @@ export function useTaskStore() {
   const [searchQuery, setSearchQuery] = useState('');
   const [toasts, setToasts] = useState<ToastMessage[]>([]);
   const toastCounter = useRef(0);
+  const undoStackRef = useRef<HistoryEntry[]>([]);
+  const redoStackRef = useRef<HistoryEntry[]>([]);
+  const historyCounterRef = useRef(0);
+
+  const clearHistory = useCallback(() => {
+    undoStackRef.current = [];
+    redoStackRef.current = [];
+  }, []);
+
+  const pushHistory = useCallback((entry: Omit<HistoryEntry, 'id'>): number => {
+    const id = ++historyCounterRef.current;
+    undoStackRef.current = [...undoStackRef.current.slice(-(MAX_HISTORY_ENTRIES - 1)), { ...entry, id }];
+    redoStackRef.current = [];
+    return id;
+  }, []);
 
   const enqueueTaskWrite = useCallback((op: () => Promise<void>): Promise<void> => {
     const next = taskWriteQueueRef.current.then(op, op);
@@ -413,6 +444,97 @@ export function useTaskStore() {
     tokenRemainingMs,
   ]);
 
+  const restoreTaskRecords = useCallback(
+    async (records: Task[], affectedListId: string, expandParentId?: string | null) => {
+      if (records.length === 0) return;
+      const now = nextMutationTimestamp();
+      const stamped = records.map((rec) => ({
+        ...rec,
+        updatedAt: now,
+      }));
+      const byId = new Map(stamped.map((r) => [r.id, r]));
+      applyTasksUpdate((prev) => {
+        const existingIds = new Set(prev.map((t) => t.id));
+        const updated = prev.map((t) => byId.get(t.id) ?? t);
+        for (const rec of stamped) {
+          if (!existingIds.has(rec.id)) updated.push(rec);
+        }
+        return updated;
+      });
+      await enqueueTaskWrite(() => putTasks(stamped));
+      await bumpLocalRevision(affectedListId);
+
+      if (expandParentId) {
+        setCollapsedIds((prev) => {
+          if (!prev.has(expandParentId)) return prev;
+          const next = new Set(prev);
+          next.delete(expandParentId);
+          return next;
+        });
+      }
+    },
+    [applyTasksUpdate, bumpLocalRevision, enqueueTaskWrite, nextMutationTimestamp],
+  );
+
+  const undoHistoryEntryById = useCallback(
+    async (entryId: number, successMessage?: string) => {
+      const idx = undoStackRef.current.findIndex((e) => e.id === entryId);
+      if (idx === -1) return;
+      const [entry] = undoStackRef.current.splice(idx, 1);
+      const ownerList = listsRef.current.find((l) => l.id === entry.listId);
+      if (ownerList?.role === 'reader') {
+        pushToast('This shared list is view-only.', 'warning');
+        return;
+      }
+      await restoreTaskRecords(entry.before, entry.listId, entry.expandOnUndo);
+      redoStackRef.current = [...redoStackRef.current.slice(-(MAX_HISTORY_ENTRIES - 1)), entry];
+      pushToast(successMessage ?? `Undid ${entry.label}.`, 'info');
+    },
+    [pushToast, restoreTaskRecords],
+  );
+
+  const undo = useCallback(async () => {
+    const currentListId = activeListIdRef.current;
+    const ownerList = listsRef.current.find((l) => l.id === currentListId);
+    if (ownerList?.role === 'reader') return;
+
+    const stack = undoStackRef.current;
+    let targetIdx = -1;
+    for (let i = stack.length - 1; i >= 0; i -= 1) {
+      if (stack[i].listId === currentListId) {
+        targetIdx = i;
+        break;
+      }
+    }
+    if (targetIdx === -1) return;
+
+    const [entry] = stack.splice(targetIdx, 1);
+    await restoreTaskRecords(entry.before, entry.listId, entry.expandOnUndo);
+    redoStackRef.current = [...redoStackRef.current.slice(-(MAX_HISTORY_ENTRIES - 1)), entry];
+    pushToast(`Undid ${entry.label}.`, 'info');
+  }, [pushToast, restoreTaskRecords]);
+
+  const redo = useCallback(async () => {
+    const currentListId = activeListIdRef.current;
+    const ownerList = listsRef.current.find((l) => l.id === currentListId);
+    if (ownerList?.role === 'reader') return;
+
+    const stack = redoStackRef.current;
+    let targetIdx = -1;
+    for (let i = stack.length - 1; i >= 0; i -= 1) {
+      if (stack[i].listId === currentListId) {
+        targetIdx = i;
+        break;
+      }
+    }
+    if (targetIdx === -1) return;
+
+    const [entry] = stack.splice(targetIdx, 1);
+    await restoreTaskRecords(entry.after, entry.listId, entry.expandOnRedo);
+    undoStackRef.current = [...undoStackRef.current.slice(-(MAX_HISTORY_ENTRIES - 1)), entry];
+    pushToast(`Redid ${entry.label}.`, 'info');
+  }, [pushToast, restoreTaskRecords]);
+
   // Task CRUD
   const createTask = useCallback(
     async (input: TaskInput): Promise<Task> => {
@@ -446,6 +568,13 @@ export function useTaskStore() {
       applyTasksUpdate((prev) => [...prev, newTask]);
       await enqueueTaskWrite(() => putTask(newTask));
       await bumpLocalRevision(targetListId);
+      pushHistory({
+        listId: targetListId,
+        label: `create “${truncateTitle(newTask.title, 28)}”`,
+        before: [toScrubbedTombstone(newTask, now)],
+        after: [newTask],
+        expandOnRedo: newTask.parentId,
+      });
 
       // Auto-expand parent so the newly created subtask is immediately visible
       if (newTask.parentId) {
@@ -485,23 +614,27 @@ export function useTaskStore() {
       bumpLocalRevision,
       enqueueTaskWrite,
       nextMutationTimestamp,
+      pushHistory,
       pushToast,
       settings.viewMode,
     ],
   );
 
-  const updateTask = useCallback(
-    async (taskId: string, patch: Partial<Omit<Task, 'id' | 'createdAt'>>) => {
+  const updateTaskInternal = useCallback(
+    async (
+      taskId: string,
+      patch: Partial<Omit<Task, 'id' | 'createdAt'>>,
+      options?: { recordHistory?: boolean; historyLabel?: string },
+    ): Promise<{ existing: Task; updated: Task; historyId: number | null } | null> => {
       const currentLiveMap = buildLiveTaskMap(tasksRef.current);
       const existing = currentLiveMap.get(taskId);
-      if (!existing) return;
+      if (!existing) return null;
 
-      const ownerList = listsRef.current.find(
-        (l) => l.id === (existing.listId ?? activeListIdRef.current),
-      );
+      const ownerListId = existing.listId ?? activeListIdRef.current;
+      const ownerList = listsRef.current.find((l) => l.id === ownerListId);
       if (ownerList?.role === 'reader') {
         pushToast('This shared list is view-only.', 'warning');
-        return;
+        return null;
       }
 
       if (
@@ -509,7 +642,7 @@ export function useTaskStore() {
         wouldCreateCycle(taskId, patch.parentId, currentLiveMap)
       ) {
         pushToast('Cannot move a task inside its own subtask.', 'warning');
-        return;
+        return null;
       }
 
       const updated: Task = {
@@ -536,9 +669,37 @@ export function useTaskStore() {
 
       applyTasksUpdate((prev) => prev.map((t) => (t.id === taskId ? updated : t)));
       await enqueueTaskWrite(() => putTask(updated));
-      await bumpLocalRevision(updated.listId ?? activeListIdRef.current);
+      await bumpLocalRevision(ownerListId);
+
+      let historyId: number | null = null;
+      if (options?.recordHistory !== false) {
+        historyId = pushHistory({
+          listId: ownerListId,
+          label: options?.historyLabel ?? `edit “${truncateTitle(updated.title, 28)}”`,
+          before: [{ ...existing }],
+          after: [{ ...updated }],
+          expandOnUndo: existing.parentId,
+          expandOnRedo: updated.parentId,
+        });
+      }
+
+      return { existing, updated, historyId };
     },
-    [applyTasksUpdate, bumpLocalRevision, enqueueTaskWrite, nextMutationTimestamp, pushToast],
+    [
+      applyTasksUpdate,
+      bumpLocalRevision,
+      enqueueTaskWrite,
+      nextMutationTimestamp,
+      pushHistory,
+      pushToast,
+    ],
+  );
+
+  const updateTask = useCallback(
+    async (taskId: string, patch: Partial<Omit<Task, 'id' | 'createdAt'>>) => {
+      await updateTaskInternal(taskId, patch, { recordHistory: true });
+    },
+    [updateTaskInternal],
   );
 
   const toggleTaskCompleted = useCallback(
@@ -555,38 +716,44 @@ export function useTaskStore() {
           ? settings.autoArchiveCompletedRoots
           : settings.autoArchiveCompletedSubtasks);
       const prevClosedCount = existing.closedCount ?? 0;
-      const prevLastClosedAt = existing.lastClosedAt ?? null;
+      const shortTitle = truncateTitle(existing.title, 36);
 
-      await updateTask(taskId, {
-        completed: nextCompleted,
-        completedAt: nextCompleted ? now : null,
-        archivedAt: shouldAutoArchive ? now : null,
-        ...(shouldAutoArchive
-          ? {
-              closedCount: prevClosedCount + 1,
-              lastClosedAt: now,
-            }
-          : {}),
-      });
+      const res = await updateTaskInternal(
+        taskId,
+        {
+          completed: nextCompleted,
+          completedAt: nextCompleted ? now : null,
+          archivedAt: shouldAutoArchive ? now : null,
+          ...(shouldAutoArchive
+            ? {
+                closedCount: prevClosedCount + 1,
+                lastClosedAt: now,
+              }
+            : {}),
+        },
+        {
+          recordHistory: true,
+          historyLabel: shouldAutoArchive
+            ? `archive “${truncateTitle(existing.title, 28)}”`
+            : nextCompleted
+              ? `complete “${truncateTitle(existing.title, 28)}”`
+              : `reopen “${truncateTitle(existing.title, 28)}”`,
+        },
+      );
+      if (!res) return;
 
       if (shouldAutoArchive) {
-        const shortTitle =
-          existing.title.length > 36 ? `${existing.title.slice(0, 36)}…` : existing.title;
         let toastId: number | null = null;
+        const entryId = res.historyId;
         toastId = pushToast(`Archived “${shortTitle}”.`, 'info', {
           durationMs: 8000,
           action: {
             label: 'Undo',
             onClick: () => {
               if (toastId !== null) dismissToast(toastId);
-              void updateTask(taskId, {
-                completed: false,
-                completedAt: null,
-                archivedAt: null,
-                closedCount: prevClosedCount,
-                lastClosedAt: prevLastClosedAt,
-              });
-              pushToast('Task restored.', 'success');
+              if (entryId !== null) {
+                void undoHistoryEntryById(entryId, 'Task restored.');
+              }
             },
           },
         });
@@ -610,7 +777,8 @@ export function useTaskStore() {
       pushToast,
       settings.autoArchiveCompletedRoots,
       settings.autoArchiveCompletedSubtasks,
-      updateTask,
+      undoHistoryEntryById,
+      updateTaskInternal,
       visualStates,
     ],
   );
@@ -621,33 +789,37 @@ export function useTaskStore() {
       if (!existing || existing.archivedAt != null) return;
       const now = Date.now();
       const prevClosedCount = existing.closedCount ?? 0;
-      const prevLastClosedAt = existing.lastClosedAt ?? null;
-      await updateTask(taskId, {
-        archivedAt: now,
-        closedCount: prevClosedCount + 1,
-        lastClosedAt: now,
-      });
+      const res = await updateTaskInternal(
+        taskId,
+        {
+          archivedAt: now,
+          closedCount: prevClosedCount + 1,
+          lastClosedAt: now,
+        },
+        {
+          recordHistory: true,
+          historyLabel: `archive “${truncateTitle(existing.title, 28)}”`,
+        },
+      );
+      if (!res) return;
 
-      const shortTitle =
-        existing.title.length > 36 ? `${existing.title.slice(0, 36)}…` : existing.title;
+      const shortTitle = truncateTitle(existing.title, 36);
       let toastId: number | null = null;
+      const entryId = res.historyId;
       toastId = pushToast(`Archived “${shortTitle}”.`, 'info', {
         durationMs: 8000,
         action: {
           label: 'Undo',
           onClick: () => {
             if (toastId !== null) dismissToast(toastId);
-            void updateTask(taskId, {
-              archivedAt: null,
-              closedCount: prevClosedCount,
-              lastClosedAt: prevLastClosedAt,
-            });
-            pushToast('Task restored.', 'success');
+            if (entryId !== null) {
+              void undoHistoryEntryById(entryId, 'Task restored.');
+            }
           },
         },
       });
     },
-    [dismissToast, liveMap, pushToast, updateTask],
+    [dismissToast, liveMap, pushToast, undoHistoryEntryById, updateTaskInternal],
   );
 
   const unarchiveTask = useCallback(
@@ -655,15 +827,23 @@ export function useTaskStore() {
       const existing = liveMap.get(taskId);
       if (!existing) return;
       const prevOpenCount = existing.openCount ?? 1;
-      await updateTask(taskId, {
-        archivedAt: null,
-        completed: false,
-        completedAt: null,
-        openCount: prevOpenCount + 1,
-        ...(existing.closedCount === undefined && existing.archivedAt != null
-          ? { closedCount: 1, lastClosedAt: existing.lastClosedAt ?? existing.archivedAt }
-          : {}),
-      });
+      const res = await updateTaskInternal(
+        taskId,
+        {
+          archivedAt: null,
+          completed: false,
+          completedAt: null,
+          openCount: prevOpenCount + 1,
+          ...(existing.closedCount === undefined && existing.archivedAt != null
+            ? { closedCount: 1, lastClosedAt: existing.lastClosedAt ?? existing.archivedAt }
+            : {}),
+        },
+        {
+          recordHistory: true,
+          historyLabel: `restore “${truncateTitle(existing.title, 28)}”`,
+        },
+      );
+      if (!res) return;
       if (existing.parentId) {
         setCollapsedIds((prev) => {
           if (!prev.has(existing.parentId!)) return prev;
@@ -672,11 +852,10 @@ export function useTaskStore() {
           return next;
         });
       }
-      const shortTitle =
-        existing.title.length > 36 ? `${existing.title.slice(0, 36)}…` : existing.title;
+      const shortTitle = truncateTitle(existing.title, 36);
       pushToast(`Restored “${shortTitle}”.`, 'success');
     },
-    [liveMap, pushToast, updateTask],
+    [liveMap, pushToast, updateTaskInternal],
   );
 
   /**
@@ -733,9 +912,11 @@ export function useTaskStore() {
 
       // Keep any implicitly-archived direct subtasks archived so only the selected task reopens
       const childArchiveStamp = existing.archivedAt ?? now;
+      const previousRecords: Task[] = [{ ...existing }];
       const updatedRecords: Task[] = [reopened];
       for (const candidate of currentLiveMap.values()) {
         if (candidate.parentId === taskId && candidate.archivedAt == null) {
+          previousRecords.push({ ...candidate });
           updatedRecords.push({
             ...candidate,
             archivedAt: childArchiveStamp,
@@ -748,6 +929,13 @@ export function useTaskStore() {
       applyTasksUpdate((prev) => prev.map((t) => byId.get(t.id) ?? t));
       await enqueueTaskWrite(() => putTasks(updatedRecords));
       await bumpLocalRevision(targetListId);
+      pushHistory({
+        listId: targetListId,
+        label: `reopen “${truncateTitle(reopened.title, 28)}”`,
+        before: previousRecords,
+        after: updatedRecords,
+        expandOnRedo: targetParentId,
+      });
 
       if (targetParentId) {
         setCollapsedIds((prev) => {
@@ -758,12 +946,18 @@ export function useTaskStore() {
         });
       }
 
-      const shortTitle =
-        reopened.title.length > 36 ? `${reopened.title.slice(0, 36)}…` : reopened.title;
+      const shortTitle = truncateTitle(reopened.title, 36);
       pushToast(`Reopened “${shortTitle}”.`, 'success');
       return reopened;
     },
-    [applyTasksUpdate, bumpLocalRevision, enqueueTaskWrite, nextMutationTimestamp, pushToast],
+    [
+      applyTasksUpdate,
+      bumpLocalRevision,
+      enqueueTaskWrite,
+      nextMutationTimestamp,
+      pushHistory,
+      pushToast,
+    ],
   );
 
   const reparentTask = useCallback(
@@ -774,7 +968,20 @@ export function useTaskStore() {
         pushToast('Cannot move a task inside its own subtask.', 'warning');
         return;
       }
-      await updateTask(taskId, { parentId: newParentId });
+      const targetParent = newParentId ? liveMap.get(newParentId) : null;
+      const shortTask = truncateTitle(existing.title, 28);
+      const shortParent = targetParent ? truncateTitle(targetParent.title, 28) : null;
+
+      const res = await updateTaskInternal(
+        taskId,
+        { parentId: newParentId },
+        {
+          recordHistory: true,
+          historyLabel: `move “${shortTask}”`,
+        },
+      );
+      if (!res) return;
+
       if (newParentId) {
         setCollapsedIds((prev) => {
           if (!prev.has(newParentId)) return prev;
@@ -783,9 +990,26 @@ export function useTaskStore() {
           return next;
         });
       }
-      pushToast(newParentId ? 'Task moved under new parent.' : 'Task promoted to root.', 'info');
+
+      let toastId: number | null = null;
+      const entryId = res.historyId;
+      const message = shortParent
+        ? `Moved “${shortTask}” under “${shortParent}”.`
+        : `Moved “${shortTask}” to root.`;
+      toastId = pushToast(message, 'info', {
+        durationMs: 8000,
+        action: {
+          label: 'Undo',
+          onClick: () => {
+            if (toastId !== null) dismissToast(toastId);
+            if (entryId !== null) {
+              void undoHistoryEntryById(entryId, `Moved “${shortTask}” back.`);
+            }
+          },
+        },
+      });
     },
-    [liveMap, pushToast, updateTask],
+    [dismissToast, liveMap, pushToast, undoHistoryEntryById, updateTaskInternal],
   );
 
   const deleteTaskWithStrategy = useCallback(
@@ -839,34 +1063,24 @@ export function useTaskStore() {
       await enqueueTaskWrite(() => putTasks(updatedRecords));
       await bumpLocalRevision(affectedListId);
 
+      const entryId = pushHistory({
+        listId: affectedListId,
+        label: `delete “${truncateTitle(target.title, 28)}”`,
+        before: previousRecords,
+        after: updatedRecords,
+        expandOnUndo: target.parentId,
+      });
+
       let toastId: number | null = null;
       const undoAction: ToastMessage['action'] = {
         label: 'Undo',
         onClick: () => {
           if (toastId !== null) dismissToast(toastId);
-          const restoreTime = Date.now();
-          const restored = previousRecords.map((rec) => ({
-            ...rec,
-            deletedAt: null,
-            // Bump updatedAt so restoration wins LWW sync merges cleanly
-            updatedAt: restoreTime,
-          }));
-          const restoredById = new Map(restored.map((r) => [r.id, r]));
-          applyTasksUpdate((prev) => {
-            const existingIds = new Set(prev.map((t) => t.id));
-            const updated = prev.map((t) => restoredById.get(t.id) ?? t);
-            // If any restored record was somehow pruned in the meantime, re-insert it
-            for (const rec of restored) {
-              if (!existingIds.has(rec.id)) updated.push(rec);
-            }
-            return updated;
-          });
-          void enqueueTaskWrite(() => putTasks(restored)).then(() =>
-            bumpLocalRevision(affectedListId),
-          );
-          pushToast(
-            restored.length > 1 ? `Restored ${restored.length} tasks.` : 'Task restored.',
-            'success',
+          void undoHistoryEntryById(
+            entryId,
+            previousRecords.length > 1
+              ? `Restored ${previousRecords.length} tasks.`
+              : 'Task restored.',
           );
         },
       };
@@ -897,7 +1111,9 @@ export function useTaskStore() {
       dismissToast,
       enqueueTaskWrite,
       nextMutationTimestamp,
+      pushHistory,
       pushToast,
+      undoHistoryEntryById,
     ],
   );
 
@@ -2149,6 +2365,7 @@ export function useTaskStore() {
       const targetListId = activeListIdRef.current;
       const stamped = snapshot.tasks.map((t) => ({ ...t, listId: targetListId }));
       syncEpochRef.current += 1;
+      clearHistory();
       const nextAll = [
         ...tasksRef.current.filter((t) => (t.listId ?? DEFAULT_LIST_ID) !== targetListId),
         ...stamped,
@@ -2179,6 +2396,7 @@ export function useTaskStore() {
     const targetListId = activeListIdRef.current;
     const sample = createSampleTasks().map((t) => ({ ...t, listId: targetListId }));
     syncEpochRef.current += 1;
+    clearHistory();
     const otherTasks = tasksRef.current.filter((t) => (t.listId ?? DEFAULT_LIST_ID) !== targetListId);
     const currentTasks = tasksRef.current.filter(
       (t) => (t.listId ?? DEFAULT_LIST_ID) === targetListId,
@@ -2205,6 +2423,7 @@ export function useTaskStore() {
   const wipeAllTasks = useCallback(async () => {
     const targetListId = activeListIdRef.current;
     syncEpochRef.current += 1;
+    clearHistory();
     const otherTasks = tasksRef.current.filter((t) => (t.listId ?? DEFAULT_LIST_ID) !== targetListId);
     const currentTasks = tasksRef.current.filter(
       (t) => (t.listId ?? DEFAULT_LIST_ID) === targetListId,
@@ -2283,6 +2502,8 @@ export function useTaskStore() {
     reuseArchivedTask,
     reparentTask,
     deleteTaskWithStrategy,
+    undo,
+    redo,
     toggleCollapse,
     expandAll,
     collapseAllParents,

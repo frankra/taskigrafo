@@ -8,6 +8,7 @@ import {
   ChevronRight,
   ChevronsDownUp,
   ChevronsUpDown,
+  Command,
   CornerDownRight,
   Edit3,
   GripVertical,
@@ -1191,7 +1192,19 @@ export function ListView({
             <kbd className="rounded bg-slate-200/70 px-1 dark:bg-slate-800">Space</kbd> toggle done,{' '}
             <kbd className="rounded bg-slate-200/70 px-1 dark:bg-slate-800">Enter</kbd> edit,{' '}
             <kbd className="rounded bg-slate-200/70 px-1 dark:bg-slate-800">Shift+Enter</kbd> add
-            subtask.
+            subtask,{' '}
+            <kbd className="inline-flex items-center gap-0.5 rounded bg-slate-200/70 px-1 align-baseline dark:bg-slate-800">
+              <span>Ctrl/</span>
+              <Command className="h-2.5 w-2.5" aria-label="Cmd" />
+              <span>+Z</span>
+            </kbd>{' '}
+            undo,{' '}
+            <kbd className="inline-flex items-center gap-0.5 rounded bg-slate-200/70 px-1 align-baseline dark:bg-slate-800">
+              <span>Ctrl/</span>
+              <Command className="h-2.5 w-2.5" aria-label="Cmd" />
+              <span>+Y</span>
+            </kbd>{' '}
+            redo.
           </p>
         </div>
       </div>
