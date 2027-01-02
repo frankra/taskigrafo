@@ -81,26 +81,33 @@ export function Header({
 
   return (
     <header className="relative z-20 border-b border-slate-200/80 bg-white px-3 pt-[max(0.5rem,env(safe-area-inset-top))] pb-2 dark:border-slate-800 dark:bg-slate-900 sm:px-5 sm:py-2.5">
-      {/* Mobile Header (< sm): Row 1 [icon | toggle | sync-icon + settings], Row 2 [filter] */}
+      {/* Mobile Header (< sm): Row 1 [icon + name | toggle (dead center) | sync-icon + settings], Row 2 [list + search + undo/redo] */}
       <div className="flex flex-col gap-2 sm:hidden">
-        <div className="grid grid-cols-[1fr_auto_1fr] items-center gap-2">
-          {/* Left: Just the app icon */}
-          <div className="flex items-center">
-            <img src="./icon.svg" alt="Taskigrafo" className="h-7 w-7 rounded-lg shadow-xs" />
+        <div className="grid grid-cols-[1fr_auto_1fr] items-center gap-1.5">
+          {/* Left: App icon + Taskigrafo name */}
+          <div className="flex min-w-0 items-center gap-1.5">
+            <img
+              src="./icon.svg"
+              alt="Taskigrafo"
+              className="h-6 w-6 shrink-0 rounded-md shadow-xs"
+            />
+            <span className="truncate text-xs font-bold tracking-tight text-slate-900 dark:text-slate-100">
+              Taskigrafo
+            </span>
           </div>
 
           {/* Center: Graph / List toggle */}
           <div
             role="tablist"
             aria-label="Task view mode"
-            className="inline-flex items-center rounded-lg border border-slate-200 bg-slate-100 p-0.5 dark:border-slate-700 dark:bg-slate-800"
+            className="inline-flex shrink-0 items-center rounded-lg border border-slate-200 bg-slate-100 p-0.5 dark:border-slate-700 dark:bg-slate-800"
           >
             <button
               type="button"
               role="tab"
               aria-selected={viewMode === 'graph'}
               onClick={() => onViewModeChange('graph')}
-              className={`inline-flex items-center gap-1.5 rounded-md px-3 py-1 text-xs font-medium transition-all cursor-pointer ${
+              className={`inline-flex items-center gap-1 rounded-md px-2.5 py-1 text-xs font-medium transition-all cursor-pointer ${
                 viewMode === 'graph'
                   ? 'bg-white text-slate-900 shadow-xs dark:bg-slate-950 dark:text-slate-100'
                   : 'text-slate-600 hover:text-slate-900 dark:text-slate-400 dark:hover:text-slate-100'
@@ -114,7 +121,7 @@ export function Header({
               role="tab"
               aria-selected={viewMode === 'list'}
               onClick={() => onViewModeChange('list')}
-              className={`inline-flex items-center gap-1.5 rounded-md px-3 py-1 text-xs font-medium transition-all cursor-pointer ${
+              className={`inline-flex items-center gap-1 rounded-md px-2.5 py-1 text-xs font-medium transition-all cursor-pointer ${
                 viewMode === 'list'
                   ? 'bg-white text-slate-900 shadow-xs dark:bg-slate-950 dark:text-slate-100'
                   : 'text-slate-600 hover:text-slate-900 dark:text-slate-400 dark:hover:text-slate-100'
