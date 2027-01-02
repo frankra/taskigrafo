@@ -63,7 +63,7 @@ export default defineConfig({
         type: 'module',
       },
       manifest: {
-        name: 'Taskigrafo — Hierarchical Todo',
+        name: 'Taskigrafo',
         short_name: 'Taskigrafo',
         description:
           'Fast, tactile, offline-first hierarchical todo app with interactive graph and priority-sorted list views.',
