@@ -37,6 +37,7 @@ interface ListViewProps {
   visibleTaskIds: Set<string> | null;
   visibleArchivedTaskIds: Set<string> | null;
   reuseArchivedTasks: boolean;
+  focusQuickAddSignal?: number;
   collaborators?: ListCollaborator[];
   readOnly?: boolean;
   onToggleComplete: (taskId: string) => void;
@@ -114,6 +115,7 @@ export function ListView({
   visibleTaskIds,
   visibleArchivedTaskIds,
   reuseArchivedTasks,
+  focusQuickAddSignal = 0,
   collaborators = [],
   readOnly = false,
   onToggleComplete,
@@ -136,6 +138,7 @@ export function ListView({
   const [inlineSubtaskTitle, setInlineSubtaskTitle] = useState('');
   const [inlineSuggestionsDismissed, setInlineSuggestionsDismissed] = useState(false);
   const [inlineHighlightedIdx, setInlineHighlightedIdx] = useState(-1);
+  const quickInputRef = useRef<HTMLInputElement>(null);
   const inlineInputRef = useRef<HTMLInputElement>(null);
   const [archiveOpen, setArchiveOpen] = useState(false);
   const [expandedArchivedIds, setExpandedArchivedIds] = useState<Set<string>>(() => new Set());
@@ -162,6 +165,13 @@ export function ListView({
       window.setTimeout(() => inlineInputRef.current?.focus(), 10);
     }
   }, [inlineSubtaskParentId]);
+
+  useEffect(() => {
+    if (focusQuickAddSignal > 0 && !readOnly) {
+      quickInputRef.current?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+      quickInputRef.current?.focus();
+    }
+  }, [focusQuickAddSignal, readOnly]);
 
   const rows = useMemo<FlatRow[]>(() => {
     const out: FlatRow[] = [];
@@ -984,6 +994,7 @@ export function ListView({
               >
                 <Plus className="ml-1 h-4 w-4 shrink-0 text-slate-400" />
                 <input
+                  ref={quickInputRef}
                   type="text"
                   autoComplete="off"
                   maxLength={300}
@@ -1193,6 +1204,7 @@ export function ListView({
             <kbd className="rounded bg-slate-200/70 px-1 dark:bg-slate-800">Enter</kbd> edit,{' '}
             <kbd className="rounded bg-slate-200/70 px-1 dark:bg-slate-800">Shift+Enter</kbd> add
             subtask,{' '}
+            <kbd className="rounded bg-slate-200/70 px-1 dark:bg-slate-800">N</kbd> new task,{' '}
             <kbd className="inline-flex items-center gap-0.5 rounded bg-slate-200/70 px-1 align-baseline dark:bg-slate-800">
               <span>Ctrl/</span>
               <Command className="h-2.5 w-2.5" aria-label="Cmd" />

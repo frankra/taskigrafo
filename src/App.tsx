@@ -20,11 +20,13 @@ export function App() {
     mode: 'create' | 'edit';
     task: Task | null;
     defaultParentId: string | null;
-  }>({ open: false, mode: 'create', task: null, defaultParentId: null });
+    initialFocus: 'title' | 'notes';
+  }>({ open: false, mode: 'create', task: null, defaultParentId: null, initialFocus: 'title' });
 
   const [deleteTarget, setDeleteTarget] = useState<Task | null>(null);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [syncSessionOpen, setSyncSessionOpen] = useState(false);
+  const [focusQuickAddSignal, setFocusQuickAddSignal] = useState(0);
   const [listModal, setListModal] = useState<{
     open: boolean;
     mode: 'create' | 'edit';
@@ -52,7 +54,6 @@ export function App() {
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       if (hasModalOpen || store.isActiveListReadOnly) return;
-      if (!(e.ctrlKey || e.metaKey) || e.altKey) return;
 
       const target = e.target as HTMLElement | null;
       if (
@@ -66,6 +67,26 @@ export function App() {
       }
 
       const key = e.key.toLowerCase();
+
+      // New task: plain 'N' (works everywhere) + best-effort Ctrl/Cmd+N (installed PWAs)
+      if (key === 'n' && !e.shiftKey && !e.altKey) {
+        e.preventDefault();
+        if (store.settings.viewMode === 'list') {
+          setFocusQuickAddSignal((prev) => prev + 1);
+        } else {
+          setTaskModal({
+            open: true,
+            mode: 'create',
+            task: null,
+            defaultParentId: null,
+            initialFocus: 'title',
+          });
+        }
+        return;
+      }
+
+      if (!(e.ctrlKey || e.metaKey) || e.altKey) return;
+
       if (key === 'z' && !e.shiftKey) {
         e.preventDefault();
         void store.undo();
@@ -80,11 +101,23 @@ export function App() {
   }, [hasModalOpen, store]);
 
   const openCreateModal = (parentId: string | null) => {
-    setTaskModal({ open: true, mode: 'create', task: null, defaultParentId: parentId });
+    setTaskModal({
+      open: true,
+      mode: 'create',
+      task: null,
+      defaultParentId: parentId,
+      initialFocus: 'title',
+    });
   };
 
-  const openEditModal = (task: Task) => {
-    setTaskModal({ open: true, mode: 'edit', task, defaultParentId: task.parentId });
+  const openEditModal = (task: Task, initialFocus: 'title' | 'notes' = 'title') => {
+    setTaskModal({
+      open: true,
+      mode: 'edit',
+      task,
+      defaultParentId: task.parentId,
+      initialFocus,
+    });
   };
 
   const handleSaveTaskModal = (data: {
@@ -184,6 +217,7 @@ export function App() {
         {store.settings.viewMode === 'graph' ? (
           <GraphView
             key={store.activeListId}
+            liveMap={store.liveMap}
             childrenMap={store.activeChildrenMap}
             visualStates={store.visualStates}
             visibleTaskIds={visibleActiveTaskIds}
@@ -191,6 +225,7 @@ export function App() {
             collaborators={store.activeList?.collaborators}
             readOnly={store.isActiveListReadOnly}
             onToggleComplete={(id) => void store.toggleTaskCompleted(id)}
+            onReparentTask={(id, newParentId) => store.reparentTask(id, newParentId)}
             onAddSubtask={openCreateModal}
             onEditTask={openEditModal}
             onRequestDelete={handleRequestDelete}
@@ -206,6 +241,7 @@ export function App() {
             visibleTaskIds={visibleActiveTaskIds}
             visibleArchivedTaskIds={visibleArchivedTaskIds}
             reuseArchivedTasks={store.settings.reuseArchivedTasks}
+            focusQuickAddSignal={focusQuickAddSignal}
             collaborators={store.activeList?.collaborators}
             readOnly={store.isActiveListReadOnly}
             onToggleComplete={(id) => void store.toggleTaskCompleted(id)}
@@ -258,6 +294,7 @@ export function App() {
         mode={taskModal.mode}
         initialTask={taskModal.task}
         defaultParentId={taskModal.defaultParentId}
+        initialFocus={taskModal.initialFocus}
         tasks={store.tasks}
         archivedTasks={store.archivedTasks}
         liveMap={store.liveMap}

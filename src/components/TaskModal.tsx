@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { ArchiveRestore, History, Trash2, User, X } from 'lucide-react';
+import { ArchiveRestore, Eye, History, Maximize2, Minimize2, Trash2, User, X } from 'lucide-react';
 import {
   findArchivedTaskSuggestions,
   getValidParentOptions,
@@ -7,6 +7,14 @@ import {
 } from '../lib/tree';
 import type { ListCollaborator, Priority, Task } from '../types/task';
 import { ArchivedTaskSuggestions } from './ArchivedTaskSuggestions';
+import { NotesPreviewModal } from './NotesPreviewModal';
+
+function shouldDefaultExpandNotes(text: string): boolean {
+  const trimmed = text.trim();
+  if (!trimmed) return false;
+  if (trimmed.split(/\r\n?|\n/).length > 3) return true;
+  return trimmed.length > 160;
+}
 
 interface TaskModalSaveData {
   title: string;
@@ -22,6 +30,7 @@ interface TaskModalProps {
   mode: 'create' | 'edit';
   initialTask: Task | null;
   defaultParentId: string | null;
+  initialFocus?: 'title' | 'notes';
   tasks: Task[];
   archivedTasks?: Task[];
   liveMap?: Map<string, Task>;
@@ -68,6 +77,7 @@ export function TaskModal({
   mode,
   initialTask,
   defaultParentId,
+  initialFocus = 'title',
   tasks,
   archivedTasks = [],
   liveMap,
@@ -81,6 +91,8 @@ export function TaskModal({
 }: TaskModalProps) {
   const [title, setTitle] = useState('');
   const [notes, setNotes] = useState('');
+  const [notesExpanded, setNotesExpanded] = useState(false);
+  const [notesPreviewOpen, setNotesPreviewOpen] = useState(false);
   const [priority, setPriority] = useState<Priority>('none');
   const [dueDate, setDueDate] = useState<string>('');
   const [parentId, setParentId] = useState<string | null>(null);
@@ -89,6 +101,7 @@ export function TaskModal({
   const [suggestionsDismissed, setSuggestionsDismissed] = useState(false);
   const [highlightedIdx, setHighlightedIdx] = useState(-1);
   const titleRef = useRef<HTMLInputElement>(null);
+  const notesRef = useRef<HTMLTextAreaElement>(null);
   const suggestionsVisibleRef = useRef(false);
 
   const fallbackLiveMap = useMemo(() => {
@@ -105,9 +118,12 @@ export function TaskModal({
     setReusingTask(null);
     setSuggestionsDismissed(false);
     setHighlightedIdx(-1);
+    setNotesPreviewOpen(false);
     if (mode === 'edit' && initialTask) {
+      const initialNotes = initialTask.notes ?? '';
       setTitle(initialTask.title);
-      setNotes(initialTask.notes ?? '');
+      setNotes(initialNotes);
+      setNotesExpanded(shouldDefaultExpandNotes(initialNotes));
       setPriority(initialTask.priority);
       setDueDate(initialTask.dueDate ?? '');
       setParentId(initialTask.parentId);
@@ -115,13 +131,22 @@ export function TaskModal({
     } else {
       setTitle('');
       setNotes('');
+      setNotesExpanded(false);
       setPriority('none');
       setDueDate('');
       setParentId(defaultParentId);
       setAssigneeEmail('');
     }
-    window.setTimeout(() => titleRef.current?.focus(), 20);
-  }, [isOpen, mode, initialTask, defaultParentId]);
+    window.setTimeout(() => {
+      if (mode === 'edit' && initialFocus === 'notes' && notesRef.current) {
+        notesRef.current.focus();
+        const len = notesRef.current.value.length;
+        notesRef.current.setSelectionRange(len, len);
+      } else {
+        titleRef.current?.focus();
+      }
+    }, 20);
+  }, [isOpen, mode, initialTask, defaultParentId, initialFocus]);
 
   const archivedSuggestions = useMemo(() => {
     if (
@@ -176,9 +201,11 @@ export function TaskModal({
   if (!isOpen) return null;
 
   const handleSelectSuggestion = (archived: Task) => {
+    const archivedNotes = archived.notes ?? '';
     setReusingTask(archived);
     setTitle(archived.title);
-    setNotes(archived.notes ?? '');
+    setNotes(archivedNotes);
+    setNotesExpanded(shouldDefaultExpandNotes(archivedNotes));
     setPriority(archived.priority);
     setDueDate('');
     setAssigneeEmail(archived.assigneeEmail ?? '');
@@ -240,7 +267,9 @@ export function TaskModal({
         role="dialog"
         aria-modal="true"
         aria-labelledby="task-modal-title"
-        className="custom-scrollbar max-h-[92dvh] w-full max-w-md overflow-y-auto rounded-2xl border border-slate-200 bg-white shadow-2xl dark:border-slate-700 dark:bg-slate-900"
+        className={`custom-scrollbar flex max-h-[92dvh] w-full flex-col overflow-y-auto rounded-2xl border border-slate-200 bg-white shadow-2xl transition-[max-width,height] duration-150 dark:border-slate-700 dark:bg-slate-900 ${
+          notesExpanded ? 'h-[88dvh] max-w-4xl sm:h-[86dvh]' : 'max-w-md'
+        }`}
       >
         <div className="flex items-center justify-between border-b border-slate-100 px-5 py-3.5 dark:border-slate-800">
           <h2 id="task-modal-title" className="text-sm font-semibold text-slate-900 dark:text-slate-100">
@@ -262,7 +291,10 @@ export function TaskModal({
           </button>
         </div>
 
-        <form onSubmit={handleSubmit} className="space-y-4 p-5">
+        <form
+          onSubmit={handleSubmit}
+          className={`space-y-4 p-5 ${notesExpanded ? 'flex min-h-0 flex-1 flex-col' : ''}`}
+        >
           <div className="relative">
             <label
               htmlFor="task-title"
@@ -316,21 +348,61 @@ export function TaskModal({
             )}
           </div>
 
-          <div>
-            <label
-              htmlFor="task-notes"
-              className="mb-1 block text-xs font-medium text-slate-700 dark:text-slate-300"
-            >
-              Notes
-            </label>
+          <div className={notesExpanded ? 'flex min-h-0 flex-1 flex-col' : ''}>
+            <div className="mb-1 flex shrink-0 items-center justify-between gap-2">
+              <label
+                htmlFor="task-notes"
+                className="block text-xs font-medium text-slate-700 dark:text-slate-300"
+              >
+                Notes
+              </label>
+              <div className="flex items-center gap-1">
+                {notes.trim().length > 0 && (
+                  <button
+                    type="button"
+                    onClick={() => setNotesPreviewOpen(true)}
+                    title="Preview rendered Markdown notes"
+                    className="inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 text-[11px] font-medium text-slate-500 transition-colors hover:bg-slate-100 hover:text-slate-800 dark:text-slate-400 dark:hover:bg-slate-800 dark:hover:text-slate-200 cursor-pointer"
+                  >
+                    <Eye className="h-3 w-3" />
+                    <span>Preview</span>
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={() => {
+                    setNotesExpanded((prev) => !prev);
+                    window.setTimeout(() => notesRef.current?.focus(), 20);
+                  }}
+                  aria-expanded={notesExpanded}
+                  title={notesExpanded ? 'Shrink notes editor' : 'Enlarge notes editor'}
+                  className="inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 text-[11px] font-medium text-slate-500 transition-colors hover:bg-slate-100 hover:text-slate-800 dark:text-slate-400 dark:hover:bg-slate-800 dark:hover:text-slate-200 cursor-pointer"
+                >
+                  {notesExpanded ? (
+                    <>
+                      <Minimize2 className="h-3 w-3" />
+                      <span>Shrink</span>
+                    </>
+                  ) : (
+                    <>
+                      <Maximize2 className="h-3 w-3" />
+                      <span>Enlarge</span>
+                    </>
+                  )}
+                </button>
+              </div>
+            </div>
             <textarea
+              ref={notesRef}
               id="task-notes"
-              rows={3}
+              rows={notesExpanded ? 14 : 3}
               maxLength={10000}
               value={notes}
               onChange={(e) => setNotes(e.target.value)}
-              placeholder="Optional context, links, or details..."
-              className="w-full resize-none rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900 placeholder:text-slate-400 focus:border-indigo-500 focus:ring-2 focus:ring-indigo-100 focus:outline-none dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100 dark:placeholder:text-slate-500 dark:focus:ring-indigo-900/40"
+              placeholder="Optional context, Markdown links, or images..."
+              className={`w-full resize-y rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900 placeholder:text-slate-400 focus:border-indigo-500 focus:ring-2 focus:ring-indigo-100 focus:outline-none dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100 dark:placeholder:text-slate-500 dark:focus:ring-indigo-900/40 ${
+                notesExpanded ? 'min-h-[280px] flex-1' : ''
+              }`}
             />
           </div>
 
@@ -501,6 +573,13 @@ export function TaskModal({
           </div>
         </form>
       </div>
+
+      <NotesPreviewModal
+        isOpen={notesPreviewOpen}
+        title={title.trim() || 'Notes Preview'}
+        notes={notes}
+        onClose={() => setNotesPreviewOpen(false)}
+      />
     </div>
   );
 }

@@ -23,7 +23,7 @@ const PROD_CSP =
   "default-src 'self'; " +
   "script-src 'self' https://accounts.google.com https://apis.google.com https://gc.zgo.at; " +
   "style-src 'self' 'unsafe-inline' https://accounts.google.com; " +
-  "img-src 'self' data: https://*.googleusercontent.com https://*.goatcounter.com; " +
+  "img-src 'self' data: https:; " +
   "connect-src 'self' https://www.googleapis.com https://accounts.google.com https://*.goatcounter.com; " +
   'frame-src https://accounts.google.com https://docs.google.com https://drive.google.com; ' +
   "object-src 'none'; " +

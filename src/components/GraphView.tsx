@@ -2,17 +2,31 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } fr
 import {
   Calendar,
   Check,
+  Command,
   Edit3,
+  FileText,
+  GripVertical,
+  Image as ImageIcon,
+  Link2,
   Maximize2,
   Plus,
   Trash2,
   ZoomIn,
   ZoomOut,
 } from 'lucide-react';
-import { formatDueDate, getSubtreeStats, PRIORITY_LABELS } from '../lib/tree';
+import { summarizeMarkdownNotes, type MarkdownSummary } from '../lib/markdown';
+import {
+  formatDueDate,
+  getDescendantIds,
+  getSubtreeStats,
+  PRIORITY_LABELS,
+} from '../lib/tree';
 import type { FabPosition, ListCollaborator, Priority, Task, VisualState } from '../types/task';
+import { MarkdownNotes } from './MarkdownNotes';
+import { NotesPreviewModal } from './NotesPreviewModal';
 
 interface GraphViewProps {
+  liveMap: Map<string, Task>;
   childrenMap: Map<string | null, Task[]>;
   visualStates: Map<string, VisualState>;
   visibleTaskIds: Set<string> | null;
@@ -20,13 +34,16 @@ interface GraphViewProps {
   collaborators?: ListCollaborator[];
   readOnly?: boolean;
   onToggleComplete: (taskId: string) => void;
+  onReparentTask: (taskId: string, newParentId: string | null) => Promise<void>;
   onAddSubtask: (parentId: string | null) => void;
-  onEditTask: (task: Task) => void;
+  onEditTask: (task: Task, initialFocus?: 'title' | 'notes') => void;
   onRequestDelete: (task: Task) => void;
 }
 
 const NODE_WIDTH = 248;
 const NODE_HEIGHT = 96;
+const MOBILE_NOTES_NODE_HEIGHT = 118;
+const MAX_DESKTOP_NODE_HEIGHT = 232;
 const H_GAP = 64;
 const V_GAP = 22;
 const ROOT_GROUP_GAP = 40;
@@ -37,9 +54,19 @@ interface LayoutNode {
   task: Task;
   x: number;
   y: number;
+  height: number;
   depth: number;
   totalDescendantCount: number;
   completedDescendantCount: number;
+  notesSummary: MarkdownSummary;
+}
+
+function estimateNodeHeight(summary: MarkdownSummary, isMobile: boolean): number {
+  if (!summary.hasNotes) return NODE_HEIGHT;
+  if (isMobile) return MOBILE_NOTES_NODE_HEIGHT;
+  const textExtra = summary.lineCount > 0 ? Math.min(summary.lineCount, 4) * 16 + 14 : 0;
+  const imgExtra = summary.hasImages ? 88 : 0;
+  return Math.min(MAX_DESKTOP_NODE_HEIGHT, NODE_HEIGHT + textExtra + imgExtra);
 }
 
 interface LayoutEdge {
@@ -49,6 +76,17 @@ interface LayoutEdge {
   toX: number;
   toY: number;
   state: VisualState;
+}
+
+interface NodeDragState {
+  taskId: string;
+  taskTitle: string;
+  originalParentId: string | null;
+  clientX: number;
+  clientY: number;
+  targetKind: 'none' | 'root' | 'node';
+  targetParentId: string | null;
+  targetLabel: string | null;
 }
 
 const PRIORITY_BADGE: Record<Priority, string> = {
@@ -86,6 +124,7 @@ const EDGE_STROKE: Record<VisualState, string> = {
 };
 
 export function GraphView({
+  liveMap,
   childrenMap,
   visualStates,
   visibleTaskIds,
@@ -93,6 +132,7 @@ export function GraphView({
   collaborators = [],
   readOnly = false,
   onToggleComplete,
+  onReparentTask,
   onAddSubtask,
   onEditTask,
   onRequestDelete,
@@ -104,7 +144,27 @@ export function GraphView({
   }, [collaborators]);
   const containerRef = useRef<HTMLDivElement>(null);
   const [transform, setTransform] = useState({ x: 40, y: 40, scale: 1 });
+  const transformRef = useRef(transform);
+  transformRef.current = transform;
   const [isDragging, setIsDragging] = useState(false);
+  const [selectedId, setSelectedId] = useState<string | null>(null);
+  const [previewTask, setPreviewTask] = useState<Task | null>(null);
+  const [isMobile, setIsMobile] = useState(() =>
+    typeof window !== 'undefined' ? window.matchMedia('(max-width: 639px)').matches : false,
+  );
+  const nodeRefs = useRef<Map<string, HTMLDivElement>>(new Map());
+  const [nodeDrag, setNodeDrag] = useState<NodeDragState | null>(null);
+  const nodeDragRef = useRef<NodeDragState | null>(null);
+  const excludedDuringNodeDragRef = useRef<Set<string>>(new Set());
+
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    const mql = window.matchMedia('(max-width: 639px)');
+    const onChange = (e: MediaQueryListEvent) => setIsMobile(e.matches);
+    setIsMobile(mql.matches);
+    mql.addEventListener('change', onChange);
+    return () => mql.removeEventListener('change', onChange);
+  }, []);
 
   const dragRef = useRef<{
     active: boolean;
@@ -158,19 +218,28 @@ export function GraphView({
       }
     }
 
+    const notesSummaryCache = new Map<string, MarkdownSummary>();
+    const nodeHeightCache = new Map<string, number>();
+    for (const task of order) {
+      const summary = summarizeMarkdownNotes(task.notes);
+      notesSummaryCache.set(task.id, summary);
+      nodeHeightCache.set(task.id, estimateNodeHeight(summary, isMobile));
+    }
+
     const subtreeHeightCache = new Map<string, number>();
     for (let i = order.length - 1; i >= 0; i -= 1) {
       const task = order[i];
+      const ownHeight = nodeHeightCache.get(task.id) ?? NODE_HEIGHT;
       const kids = getVisibleChildren(task.id);
       if (kids.length === 0) {
-        subtreeHeightCache.set(task.id, NODE_HEIGHT);
+        subtreeHeightCache.set(task.id, ownHeight);
       } else {
         let sum = 0;
         for (let j = 0; j < kids.length; j += 1) {
           sum += subtreeHeightCache.get(kids[j].id) ?? NODE_HEIGHT;
           if (j > 0) sum += V_GAP;
         }
-        subtreeHeightCache.set(task.id, Math.max(NODE_HEIGHT, sum));
+        subtreeHeightCache.set(task.id, Math.max(ownHeight, sum));
       }
     }
 
@@ -194,18 +263,21 @@ export function GraphView({
       if (placedIds.has(task.id)) continue;
       placedIds.add(task.id);
 
-      const boxH = subtreeHeightCache.get(task.id) ?? NODE_HEIGHT;
+      const ownHeight = nodeHeightCache.get(task.id) ?? NODE_HEIGHT;
+      const boxH = subtreeHeightCache.get(task.id) ?? ownHeight;
       const x = PADDING + depth * (NODE_WIDTH + H_GAP);
-      const y = topY + (boxH - NODE_HEIGHT) / 2;
+      const y = topY + (boxH - ownHeight) / 2;
       const stats = getSubtreeStats(task.id, childrenMap);
 
       nodes.push({
         task,
         x,
         y,
+        height: ownHeight,
         depth,
         totalDescendantCount: stats.totalCount,
         completedDescendantCount: stats.completedCount,
+        notesSummary: notesSummaryCache.get(task.id) ?? summarizeMarkdownNotes(undefined),
       });
 
       const visibleKids = getVisibleChildren(task.id);
@@ -223,7 +295,7 @@ export function GraphView({
           edges.push({
             id: `${task.id}->${kid.id}`,
             fromX: x + NODE_WIDTH,
-            fromY: y + NODE_HEIGHT / 2,
+            fromY: y + ownHeight / 2,
             toX: x + NODE_WIDTH + H_GAP,
             toY: kidCenterY,
             state: visualStates.get(kid.id) ?? 'active',
@@ -237,20 +309,281 @@ export function GraphView({
       }
     }
 
+    const showGhostRoot = !readOnly && visibleTaskIds === null && nodes.length > 0;
+    const ghostX = PADDING;
+    const ghostY = roots.length > 0 ? currentY + ROOT_GROUP_GAP : PADDING;
+
     let maxX = 0;
     let maxY = 0;
     for (const n of nodes) {
       maxX = Math.max(maxX, n.x + NODE_WIDTH + PADDING);
-      maxY = Math.max(maxY, n.y + NODE_HEIGHT + PADDING);
+      maxY = Math.max(maxY, n.y + n.height + PADDING);
+    }
+    if (showGhostRoot) {
+      maxX = Math.max(maxX, ghostX + NODE_WIDTH + PADDING);
+      maxY = Math.max(maxY, ghostY + NODE_HEIGHT + PADDING);
     }
 
     return {
       nodes,
       edges,
+      showGhostRoot,
+      ghostX,
+      ghostY,
+      rootColumnBottom: showGhostRoot ? ghostY + NODE_HEIGHT : Math.max(currentY, PADDING + NODE_HEIGHT),
       width: Math.max(maxX, 400),
       height: Math.max(maxY, 300),
     };
-  }, [childrenMap, visibleTaskIds, visualStates]);
+  }, [childrenMap, isMobile, readOnly, visibleTaskIds, visualStates]);
+
+  const layoutNodeMap = useMemo(() => {
+    const map = new Map<string, LayoutNode>();
+    for (const n of layout.nodes) map.set(n.task.id, n);
+    return map;
+  }, [layout.nodes]);
+
+  const nodesByDepth = useMemo(() => {
+    const map = new Map<number, LayoutNode[]>();
+    for (const n of layout.nodes) {
+      const list = map.get(n.depth);
+      if (list) list.push(n);
+      else map.set(n.depth, [n]);
+    }
+    for (const list of map.values()) {
+      list.sort((a, b) => a.y - b.y);
+    }
+    return map;
+  }, [layout.nodes]);
+
+  const focusNode = useCallback(
+    (taskId: string) => {
+      setSelectedId(taskId);
+      const nodeEl = nodeRefs.current.get(taskId);
+      nodeEl?.focus({ preventScroll: true });
+
+      // Pan smoothly if the focused node lies outside the visible canvas viewport
+      const container = containerRef.current;
+      const node = layoutNodeMap.get(taskId);
+      if (!container || !node) return;
+      const rect = container.getBoundingClientRect();
+      const { x, y, scale } = transformRef.current;
+      const margin = 48;
+      const screenLeft = x + node.x * scale;
+      const screenRight = x + (node.x + NODE_WIDTH) * scale;
+      const screenTop = y + node.y * scale;
+      const screenBottom = y + (node.y + node.height) * scale;
+
+      let nextX = x;
+      let nextY = y;
+      if (screenLeft < margin) nextX += margin - screenLeft;
+      else if (screenRight > rect.width - margin) nextX -= screenRight - (rect.width - margin);
+      if (screenTop < margin) nextY += margin - screenTop;
+      else if (screenBottom > rect.height - margin) nextY -= screenBottom - (rect.height - margin);
+
+      if (nextX !== x || nextY !== y) {
+        setTransform({ x: Math.round(nextX), y: Math.round(nextY), scale });
+      }
+    },
+    [layoutNodeMap],
+  );
+
+  const handleNodeKeyDown = (e: React.KeyboardEvent<HTMLDivElement>, node: LayoutNode) => {
+    const { task } = node;
+    const isInnerButton =
+      e.target !== e.currentTarget && (e.target as HTMLElement).tagName === 'BUTTON';
+
+    if (e.key === 'ArrowRight') {
+      e.preventDefault();
+      const visibleKids = (childrenMap.get(task.id) ?? []).filter((k) => layoutNodeMap.has(k.id));
+      if (visibleKids.length > 0) focusNode(visibleKids[0].id);
+    } else if (e.key === 'ArrowLeft') {
+      e.preventDefault();
+      if (task.parentId && layoutNodeMap.has(task.parentId)) {
+        focusNode(task.parentId);
+      }
+    } else if (e.key === 'ArrowDown') {
+      e.preventDefault();
+      const sameDepth = nodesByDepth.get(node.depth) ?? [];
+      const idx = sameDepth.findIndex((n) => n.task.id === task.id);
+      if (idx !== -1 && idx < sameDepth.length - 1) {
+        focusNode(sameDepth[idx + 1].task.id);
+      }
+    } else if (e.key === 'ArrowUp') {
+      e.preventDefault();
+      const sameDepth = nodesByDepth.get(node.depth) ?? [];
+      const idx = sameDepth.findIndex((n) => n.task.id === task.id);
+      if (idx > 0) {
+        focusNode(sameDepth[idx - 1].task.id);
+      }
+    } else if (e.key === ' ') {
+      if (isInnerButton) return;
+      e.preventDefault();
+      if (!readOnly) onToggleComplete(task.id);
+    } else if (e.key === 'Enter' && e.shiftKey) {
+      e.preventDefault();
+      if (!readOnly) onAddSubtask(task.id);
+    } else if (e.key === 'Enter') {
+      if (isInnerButton) return;
+      e.preventDefault();
+      onEditTask(task);
+    } else if (e.key === 'Delete' || e.key === 'Backspace') {
+      e.preventDefault();
+      if (!readOnly) onRequestDelete(task);
+    }
+  };
+
+  // --- Drag & drop reparenting via dedicated card drag handle ---
+  const computeNodeDropTarget = (
+    clientX: number,
+    clientY: number,
+    taskId: string,
+    taskTitle: string,
+    originalParentId: string | null,
+  ): NodeDragState => {
+    const el = containerRef.current;
+    if (!el) {
+      return {
+        taskId,
+        taskTitle,
+        originalParentId,
+        clientX,
+        clientY,
+        targetKind: 'none',
+        targetParentId: null,
+        targetLabel: null,
+      };
+    }
+
+    const rect = el.getBoundingClientRect();
+    const { x, y, scale } = transformRef.current;
+    const gx = (clientX - rect.left - x) / scale;
+    const gy = (clientY - rect.top - y) / scale;
+
+    // 1. Check drop over any valid target task card or its right-edge '+' button
+    for (const candidate of layout.nodes) {
+      if (excludedDuringNodeDragRef.current.has(candidate.task.id)) continue;
+      const inBox =
+        gx >= candidate.x - 6 &&
+        gx <= candidate.x + NODE_WIDTH + 18 &&
+        gy >= candidate.y - 6 &&
+        gy <= candidate.y + candidate.height + 6;
+      if (inBox) {
+        if (candidate.task.id === originalParentId) {
+          return {
+            taskId,
+            taskTitle,
+            originalParentId,
+            clientX,
+            clientY,
+            targetKind: 'none',
+            targetParentId: null,
+            targetLabel: 'Already under this parent',
+          };
+        }
+        const shortParent =
+          candidate.task.title.length > 22
+            ? `${candidate.task.title.slice(0, 22)}…`
+            : candidate.task.title;
+        return {
+          taskId,
+          taskTitle,
+          originalParentId,
+          clientX,
+          clientY,
+          targetKind: 'node',
+          targetParentId: candidate.task.id,
+          targetLabel: `Move under “${shortParent}”`,
+        };
+      }
+    }
+
+    // 2. Check drop in the leftmost root column (including the ghost "Add new task" box)
+    if (originalParentId !== null && gx <= PADDING + NODE_WIDTH + 20) {
+      return {
+        taskId,
+        taskTitle,
+        originalParentId,
+        clientX,
+        clientY,
+        targetKind: 'root',
+        targetParentId: null,
+        targetLabel: 'Make root task',
+      };
+    }
+
+    return {
+      taskId,
+      taskTitle,
+      originalParentId,
+      clientX,
+      clientY,
+      targetKind: 'none',
+      targetParentId: null,
+      targetLabel: null,
+    };
+  };
+
+  const handleNodeDragStart = (e: React.PointerEvent<HTMLButtonElement>, task: Task) => {
+    if (readOnly) return;
+    e.preventDefault();
+    e.stopPropagation();
+    const handleEl = e.currentTarget;
+    handleEl.setPointerCapture(e.pointerId);
+
+    excludedDuringNodeDragRef.current = new Set<string>([
+      task.id,
+      ...getDescendantIds(task.id, childrenMap),
+    ]);
+
+    const initial = computeNodeDropTarget(
+      e.clientX,
+      e.clientY,
+      task.id,
+      task.title,
+      task.parentId,
+    );
+    nodeDragRef.current = initial;
+    setNodeDrag(initial);
+
+    const onMove = (ev: PointerEvent) => {
+      if (!nodeDragRef.current) return;
+      const next = computeNodeDropTarget(
+        ev.clientX,
+        ev.clientY,
+        nodeDragRef.current.taskId,
+        nodeDragRef.current.taskTitle,
+        nodeDragRef.current.originalParentId,
+      );
+      nodeDragRef.current = next;
+      setNodeDrag(next);
+    };
+
+    const onEnd = () => {
+      handleEl.removeEventListener('pointermove', onMove);
+      handleEl.removeEventListener('pointerup', onEnd);
+      handleEl.removeEventListener('pointercancel', onEnd);
+
+      const finalDrag = nodeDragRef.current;
+      nodeDragRef.current = null;
+      excludedDuringNodeDragRef.current = new Set();
+      setNodeDrag(null);
+
+      if (!finalDrag) return;
+      if (finalDrag.targetKind === 'node' && finalDrag.targetParentId) {
+        if (liveMap.has(finalDrag.taskId) && liveMap.has(finalDrag.targetParentId)) {
+          void onReparentTask(finalDrag.taskId, finalDrag.targetParentId);
+        }
+      } else if (finalDrag.targetKind === 'root' && finalDrag.originalParentId !== null) {
+        if (liveMap.has(finalDrag.taskId)) {
+          void onReparentTask(finalDrag.taskId, null);
+        }
+      }
+    };
+
+    handleEl.addEventListener('pointermove', onMove);
+    handleEl.addEventListener('pointerup', onEnd);
+    handleEl.addEventListener('pointercancel', onEnd);
+  };
 
   const fitView = useCallback(() => {
     const el = containerRef.current;
@@ -571,25 +904,87 @@ export function GraphView({
                 })}
               </svg>
 
+              {/* Root-level column drop zone highlight while dragging a subtask */}
+              {nodeDrag && nodeDrag.originalParentId !== null && (
+                <div
+                  style={{
+                    left: PADDING - 14,
+                    top: PADDING - 14,
+                    width: NODE_WIDTH + 28,
+                    height: Math.max(layout.rootColumnBottom - PADDING + 28, NODE_HEIGHT + 28),
+                  }}
+                  className={`pointer-events-none absolute rounded-2xl border-2 border-dashed transition-colors ${
+                    nodeDrag.targetKind === 'root'
+                      ? 'border-indigo-500 bg-indigo-50/50 dark:border-indigo-400 dark:bg-indigo-950/35'
+                      : 'border-slate-300/80 bg-slate-100/30 dark:border-slate-700/80 dark:bg-slate-800/20'
+                  }`}
+                >
+                  <span
+                    className={`absolute -top-3 left-3 rounded-full px-2 py-0.5 text-[10px] font-semibold ${
+                      nodeDrag.targetKind === 'root'
+                        ? 'bg-indigo-600 text-white'
+                        : 'bg-slate-200 text-slate-600 dark:bg-slate-800 dark:text-slate-300'
+                    }`}
+                  >
+                    {nodeDrag.targetKind === 'root' ? 'Drop to make root task' : 'Root level area'}
+                  </span>
+                </div>
+              )}
+
               {/* HTML Task Nodes */}
               {layout.nodes.map((node) => {
                 const { task } = node;
                 const state = visualStates.get(task.id) ?? 'active';
                 const dueLabel = formatDueDate(task.dueDate);
+                const isSelected = selectedId === task.id;
+                const isBeingDragged = nodeDrag?.taskId === task.id;
+                const isDropTarget =
+                  nodeDrag?.targetKind === 'node' && nodeDrag.targetParentId === task.id;
 
                 return (
                   <div
                     key={task.id}
+                    ref={(el) => {
+                      if (el) nodeRefs.current.set(task.id, el);
+                      else nodeRefs.current.delete(task.id);
+                    }}
+                    role="treeitem"
+                    tabIndex={0}
+                    aria-level={node.depth + 1}
+                    onFocus={() => setSelectedId(task.id)}
+                    onKeyDown={(e) => handleNodeKeyDown(e, node)}
                     style={{
                       left: node.x,
                       top: node.y,
                       width: NODE_WIDTH,
-                      height: NODE_HEIGHT,
+                      height: node.height,
                     }}
-                    className={`group absolute flex flex-col justify-between rounded-xl border-[1.5px] p-3 shadow-sm transition-shadow hover:shadow-md dark:shadow-slate-950/60 ${NODE_BORDER[state]}`}
+                    className={`group absolute flex flex-col justify-between gap-1.5 rounded-xl border-[1.5px] p-3 shadow-sm transition-all outline-none hover:shadow-md dark:shadow-slate-950/60 ${
+                      isDropTarget
+                        ? 'border-indigo-500 bg-indigo-50/70 ring-2 ring-indigo-400/70 dark:border-indigo-400 dark:bg-indigo-950/60 dark:ring-indigo-500/60'
+                        : NODE_BORDER[state]
+                    } ${
+                      isBeingDragged
+                        ? 'opacity-35'
+                        : isSelected && !isDropTarget
+                          ? 'ring-2 ring-indigo-400/70 dark:ring-indigo-500/70'
+                          : ''
+                    }`}
                   >
-                    {/* Top row: Checkbox + Title */}
-                    <div className="flex items-start gap-2">
+                    {/* Top row: Drag handle + Checkbox + Title */}
+                    <div className="flex items-start gap-1.5">
+                      {!readOnly && (
+                        <button
+                          type="button"
+                          onPointerDown={(e) => handleNodeDragStart(e, task)}
+                          aria-label={`Drag to reparent ${task.title}`}
+                          title="Drag onto another task to reparent, or to the root column"
+                          className="-ml-1 mt-0.5 flex h-5 w-4 shrink-0 touch-none items-center justify-center rounded text-slate-300 hover:bg-slate-100 hover:text-slate-600 active:cursor-grabbing dark:text-slate-600 dark:hover:bg-slate-800 dark:hover:text-slate-300 cursor-grab"
+                        >
+                          <GripVertical className="h-3.5 w-3.5" />
+                        </button>
+                      )}
+
                       <button
                         type="button"
                         disabled={readOnly}
@@ -617,6 +1012,53 @@ export function GraphView({
                         {task.title}
                       </button>
                     </div>
+
+                    {/* Responsive Markdown notes: inline on desktop, compact tap-to-preview chip on mobile */}
+                    {node.notesSummary.hasNotes && task.notes && (
+                      isMobile ? (
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            setPreviewTask(task);
+                          }}
+                          className="flex w-full items-center gap-1.5 rounded-lg border border-slate-100 bg-slate-50/90 px-2 py-1 text-left text-[10px] text-slate-600 hover:border-indigo-200 hover:bg-indigo-50/60 dark:border-slate-800 dark:bg-slate-800/60 dark:text-slate-300 cursor-pointer"
+                        >
+                          {node.notesSummary.hasImages ? (
+                            <ImageIcon className="h-3 w-3 shrink-0 text-indigo-500 dark:text-indigo-400" />
+                          ) : node.notesSummary.hasLinks ? (
+                            <Link2 className="h-3 w-3 shrink-0 text-indigo-500 dark:text-indigo-400" />
+                          ) : (
+                            <FileText className="h-3 w-3 shrink-0 text-slate-400" />
+                          )}
+                          <span className="min-w-0 flex-1 truncate">
+                            {node.notesSummary.plainPreview}
+                          </span>
+                        </button>
+                      ) : (
+                        <div
+                          onClick={() => onEditTask(task, 'notes')}
+                          title="Click to edit notes"
+                          className="relative min-h-0 flex-1 overflow-hidden rounded-lg border border-slate-100/90 bg-slate-50/60 px-2 py-1.5 transition-colors hover:border-indigo-200 hover:bg-indigo-50/30 dark:border-slate-800/90 dark:bg-slate-950/40 dark:hover:border-indigo-800/80 dark:hover:bg-indigo-950/25 cursor-pointer"
+                        >
+                          <MarkdownNotes notes={task.notes} variant="compact" />
+                          {(node.notesSummary.lineCount > 3 || node.notesSummary.hasImages) && (
+                            <button
+                              type="button"
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                setPreviewTask(task);
+                              }}
+                              title="View full notes"
+                              aria-label={`View full notes for ${task.title}`}
+                              className="absolute right-1 bottom-1 rounded bg-white/90 px-1.5 py-0.5 text-[9px] font-medium text-indigo-600 shadow-xs ring-1 ring-slate-200/80 hover:bg-indigo-50 dark:bg-slate-900/90 dark:text-indigo-300 dark:ring-slate-700 cursor-pointer"
+                            >
+                              Expand
+                            </button>
+                          )}
+                        </div>
+                      )
+                    )}
 
                     {/* Bottom row: Meta pills + quick actions */}
                     <div className="flex items-center justify-between gap-1.5">
@@ -701,9 +1143,13 @@ export function GraphView({
                       <button
                         type="button"
                         onClick={() => onAddSubtask(task.id)}
-                        title="Add subtask"
+                        title="Add subtask (Shift+Enter)"
                         aria-label={`Add subtask to ${task.title}`}
-                        className="absolute top-1/2 -right-3 flex h-6 w-6 -translate-y-1/2 items-center justify-center rounded-full border border-slate-300 bg-white text-slate-500 shadow-sm transition-colors hover:border-indigo-400 hover:bg-indigo-600 hover:text-white dark:border-slate-600 dark:bg-slate-800 dark:text-slate-300 dark:hover:border-indigo-500 dark:hover:bg-indigo-600 dark:hover:text-white cursor-pointer"
+                        className={`absolute top-1/2 -right-3 flex h-6 w-6 -translate-y-1/2 items-center justify-center rounded-full border shadow-sm transition-colors cursor-pointer ${
+                          isDropTarget
+                            ? 'border-indigo-500 bg-indigo-600 text-white scale-110'
+                            : 'border-slate-300 bg-white text-slate-500 hover:border-indigo-400 hover:bg-indigo-600 hover:text-white dark:border-slate-600 dark:bg-slate-800 dark:text-slate-300 dark:hover:border-indigo-500 dark:hover:bg-indigo-600 dark:hover:text-white'
+                        }`}
                       >
                         <Plus className="h-3.5 w-3.5" />
                       </button>
@@ -711,11 +1157,65 @@ export function GraphView({
                   </div>
                 );
               })}
+
+              {/* Ghost "Add new task" box at the bottom of the root column */}
+              {layout.showGhostRoot && (
+                <button
+                  type="button"
+                  onClick={() => onAddSubtask(null)}
+                  style={{
+                    left: layout.ghostX,
+                    top: layout.ghostY,
+                    width: NODE_WIDTH,
+                    height: NODE_HEIGHT,
+                  }}
+                  className={`absolute flex flex-col items-center justify-center gap-1.5 rounded-xl border-2 border-dashed text-xs font-medium transition-colors cursor-pointer ${
+                    nodeDrag?.targetKind === 'root'
+                      ? 'border-indigo-500 bg-indigo-50/70 text-indigo-700 dark:border-indigo-400 dark:bg-indigo-950/60 dark:text-indigo-200'
+                      : 'border-slate-300/90 bg-white/60 text-slate-500 hover:border-indigo-400 hover:bg-indigo-50/40 hover:text-indigo-700 dark:border-slate-700 dark:bg-slate-900/50 dark:text-slate-400 dark:hover:border-indigo-500 dark:hover:bg-indigo-950/35 dark:hover:text-indigo-300'
+                  }`}
+                >
+                  <span className="flex h-7 w-7 items-center justify-center rounded-full border border-current/30 bg-white/80 dark:bg-slate-900/80">
+                    <Plus className="h-4 w-4" />
+                  </span>
+                  <span>
+                    {nodeDrag && nodeDrag.originalParentId !== null
+                      ? 'Drop to make root task'
+                      : 'Add new task'}
+                  </span>
+                </button>
+              )}
             </div>
           </div>
         )}
 
-        {/* Bottom-left visual legend (desktop) */}
+        {/* Floating drag preview following pointer */}
+        {nodeDrag && (
+          <div
+            style={{
+              left: nodeDrag.clientX + 14,
+              top: nodeDrag.clientY + 14,
+            }}
+            className="pointer-events-none fixed z-50 flex max-w-xs items-center gap-2 rounded-xl border-2 border-indigo-400 bg-white/95 px-3 py-2 text-xs shadow-xl backdrop-blur dark:border-indigo-500 dark:bg-slate-900/95"
+          >
+            <span className="truncate font-semibold text-slate-900 dark:text-slate-100">
+              {nodeDrag.taskTitle}
+            </span>
+            {nodeDrag.targetLabel && (
+              <span
+                className={`shrink-0 rounded-full px-2 py-0.5 text-[10px] font-medium ${
+                  nodeDrag.targetKind === 'none'
+                    ? 'bg-slate-100 text-slate-500 dark:bg-slate-800 dark:text-slate-400'
+                    : 'bg-indigo-100 text-indigo-700 dark:bg-indigo-950 dark:text-indigo-200'
+                }`}
+              >
+                {nodeDrag.targetLabel}
+              </span>
+            )}
+          </div>
+        )}
+
+        {/* Bottom-left visual legend + keyboard shortcut hint (desktop) */}
         <div className="pointer-events-none fixed bottom-3 left-3 z-10 hidden items-center gap-3 rounded-full border border-slate-200/90 bg-white/90 px-3 py-1.5 text-[10px] font-medium text-slate-600 shadow-sm backdrop-blur dark:border-slate-700 dark:bg-slate-900/90 dark:text-slate-300 sm:flex">
           <span className="inline-flex items-center gap-1">
             <span className="h-2 w-2 rounded-full bg-emerald-500" />
@@ -728,6 +1228,35 @@ export function GraphView({
           <span className="inline-flex items-center gap-1">
             <span className="h-2 w-2 rounded-full bg-rose-500" />
             Overdue
+          </span>
+          <span className="hidden h-3 w-px bg-slate-200 dark:bg-slate-700 xl:inline-block" />
+          <span className="hidden items-center gap-1 text-slate-400 dark:text-slate-400 xl:inline-flex">
+            <kbd className="rounded bg-slate-100 px-1 text-slate-600 dark:bg-slate-800 dark:text-slate-300">
+              ↑↓←→
+            </kbd>
+            nav ·
+            <kbd className="rounded bg-slate-100 px-1 text-slate-600 dark:bg-slate-800 dark:text-slate-300">
+              Space
+            </kbd>
+            done ·
+            <kbd className="rounded bg-slate-100 px-1 text-slate-600 dark:bg-slate-800 dark:text-slate-300">
+              Enter
+            </kbd>
+            edit ·
+            <kbd className="rounded bg-slate-100 px-1 text-slate-600 dark:bg-slate-800 dark:text-slate-300">
+              Shift+Enter
+            </kbd>
+            subtask ·
+            <kbd className="rounded bg-slate-100 px-1 text-slate-600 dark:bg-slate-800 dark:text-slate-300">
+              N
+            </kbd>
+            new ·
+            <kbd className="inline-flex items-center gap-0.5 rounded bg-slate-100 px-1 text-slate-600 dark:bg-slate-800 dark:text-slate-300">
+              <span>Ctrl/</span>
+              <Command className="h-2.5 w-2.5" aria-label="Cmd" />
+              <span>+Z/Y</span>
+            </kbd>
+            undo/redo
           </span>
         </div>
 
@@ -769,6 +1298,23 @@ export function GraphView({
           </button>
         </div>
       </div>
+
+      {/* Rendered outside containerRef so scrolling inside never triggers canvas wheel zoom/pan */}
+      <NotesPreviewModal
+        isOpen={Boolean(previewTask?.notes)}
+        title={previewTask?.title ?? ''}
+        notes={previewTask?.notes ?? ''}
+        onClose={() => setPreviewTask(null)}
+        onEdit={
+          !readOnly && previewTask
+            ? () => {
+                const t = previewTask;
+                setPreviewTask(null);
+                onEditTask(t, 'notes');
+              }
+            : undefined
+        }
+      />
     </div>
   );
 }
