@@ -9,6 +9,7 @@ import { SettingsModal } from './components/SettingsModal';
 import { SyncSessionModal } from './components/SyncSessionModal';
 import { TaskModal } from './components/TaskModal';
 import { useTaskStore } from './hooks/useTaskStore';
+import { trackEvent } from './lib/telemetry';
 import { getSubtreeStats, getVisibleTaskIdsForSearch } from './lib/tree';
 import type { DeleteSubtreeStrategy, Priority, Task, TaskList } from './types/task';
 
@@ -54,6 +55,23 @@ export function App() {
 
   const hasModalOpen =
     taskModal.open || settingsOpen || syncSessionOpen || listModal.open || deleteTarget !== null;
+
+  // Track PWA install events and standalone installed launches once per session
+  useEffect(() => {
+    const onAppInstalled = () => {
+      trackEvent('pwa/installed');
+    };
+    window.addEventListener('appinstalled', onAppInstalled);
+
+    const isStandalone =
+      window.matchMedia('(display-mode: standalone)').matches ||
+      (window.navigator as Navigator & { standalone?: boolean }).standalone === true;
+    if (isStandalone) {
+      trackEvent('pwa/launch-standalone', { retryOnLoad: true });
+    }
+
+    return () => window.removeEventListener('appinstalled', onAppInstalled);
+  }, []);
 
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {

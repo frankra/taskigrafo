@@ -39,6 +39,7 @@ import {
   shareDriveFileWithEmail,
   syncWithGoogleDrive,
 } from '../lib/driveSync';
+import { summarizeMarkdownNotes } from '../lib/markdown';
 import { createSampleTasks } from '../lib/seed';
 import { trackEvent } from '../lib/telemetry';
 import { parseAndValidateSnapshotJson } from '../lib/validation';
@@ -48,9 +49,7 @@ import {
   computeAllVisualStates,
   computeGraphMetrics,
   generateId,
-  getBreadcrumbPath,
   getDescendantIds,
-  getSubtreeStats,
   partitionTasksByArchive,
   pruneOldTombstones,
   reconcileInFlightSync,
@@ -613,26 +612,22 @@ export function useTaskStore() {
         });
       }
 
-      // Compute depth for telemetry placeholder
-      const currentLiveMap = buildLiveTaskMap(tasksRef.current);
-      let depth = 0;
-      let cursor = newTask.parentId;
-      const seen = new Set<string>();
-      while (cursor && !seen.has(cursor)) {
-        seen.add(cursor);
-        depth += 1;
-        cursor = currentLiveMap.get(cursor)?.parentId ?? null;
+      // Track anonymous creation metrics (view + hierarchy level + Markdown notes)
+      const createEvent =
+        settings.viewMode === 'graph'
+          ? newTask.parentId
+            ? 'task/created/graph/subtask'
+            : 'task/created/graph/root'
+          : newTask.parentId
+            ? 'task/created/list/subtask'
+            : 'task/created/list/root';
+      trackEvent(createEvent);
+      if (newTask.notes) {
+        const md = summarizeMarkdownNotes(newTask.notes);
+        if (md.hasLinks || md.hasImages) {
+          trackEvent('task/notes-with-markdown');
+        }
       }
-
-      trackEvent({
-        name: 'task_created',
-        props: {
-          depth,
-          has_due_date: Boolean(newTask.dueDate),
-          priority: newTask.priority,
-          created_from_view: settings.viewMode,
-        },
-      });
 
       return newTask;
     },
@@ -724,7 +719,13 @@ export function useTaskStore() {
 
   const updateTask = useCallback(
     async (taskId: string, patch: Partial<Omit<Task, 'id' | 'createdAt'>>) => {
-      await updateTaskInternal(taskId, patch, { recordHistory: true });
+      const res = await updateTaskInternal(taskId, patch, { recordHistory: true });
+      if (res && patch.notes !== undefined && res.updated.notes !== res.existing.notes && res.updated.notes) {
+        const md = summarizeMarkdownNotes(res.updated.notes);
+        if (md.hasLinks || md.hasImages) {
+          trackEvent('task/notes-with-markdown');
+        }
+      }
     },
     [updateTaskInternal],
   );
@@ -735,8 +736,6 @@ export function useTaskStore() {
       if (!existing) return;
       const nextCompleted = !existing.completed;
       const now = Date.now();
-      const stats = getSubtreeStats(taskId, childrenMap);
-      const wasOverdue = visualStates.get(taskId) === 'overdue';
       const ownerList = listsRef.current.find(
         (l) => l.id === (existing.listId ?? activeListIdRef.current),
       );
@@ -794,24 +793,15 @@ export function useTaskStore() {
       }
 
       if (nextCompleted) {
-        trackEvent({
-          name: 'task_completed',
-          props: {
-            depth: getBreadcrumbPath(taskId, liveMap).length - 1,
-            incomplete_subtask_count: stats.totalCount - stats.completedCount,
-            was_overdue: wasOverdue,
-          },
-        });
+        trackEvent('task/completed');
       }
     },
     [
-      childrenMap,
       dismissToast,
       liveMap,
       pushToast,
       undoHistoryEntryById,
       updateTaskInternal,
-      visualStates,
     ],
   );
 
@@ -980,6 +970,7 @@ export function useTaskStore() {
 
       const shortTitle = truncateTitle(reopened.title, 36);
       pushToast(`Reopened “${shortTitle}”.`, 'success');
+      trackEvent('task/reopened-archived');
       return reopened;
     },
     [
@@ -1040,8 +1031,18 @@ export function useTaskStore() {
           },
         },
       });
+      trackEvent(
+        settings.viewMode === 'graph' ? 'task/reparented/graph' : 'task/reparented/list',
+      );
     },
-    [dismissToast, liveMap, pushToast, undoHistoryEntryById, updateTaskInternal],
+    [
+      dismissToast,
+      liveMap,
+      pushToast,
+      settings.viewMode,
+      undoHistoryEntryById,
+      updateTaskInternal,
+    ],
   );
 
   const deleteTaskWithStrategy = useCallback(
@@ -1066,6 +1067,15 @@ export function useTaskStore() {
       // Soft-delete target with scrubbed tombstone (preserves sync safety without retaining PII)
       previousRecords.push({ ...target });
       updatedRecords.push(toScrubbedTombstone(target, now));
+
+      const directChildrenCount = (currentChildrenMap.get(taskId) ?? []).length;
+      if (directChildrenCount === 0) {
+        trackEvent('task/deleted/single');
+      } else if (strategy === 'promote') {
+        trackEvent('task/deleted/promote');
+      } else {
+        trackEvent('task/deleted/cascade');
+      }
 
       if (strategy === 'cascade') {
         const descendants = getDescendantIds(taskId, currentChildrenMap);
@@ -1177,16 +1187,12 @@ export function useTaskStore() {
   const setViewMode = useCallback(
     async (mode: ViewMode) => {
       if (mode === settings.viewMode) return;
-      const prevMode = settings.viewMode;
       const next = { ...settings, viewMode: mode };
       setSettings(next);
       await saveSettings(next);
-      trackEvent({
-        name: 'view_switched',
-        props: { from: prevMode, to: mode, total_tasks: liveMap.size },
-      });
+      trackEvent(mode === 'graph' ? 'view/switched/graph' : 'view/switched/list');
     },
-    [liveMap.size, settings],
+    [settings],
   );
 
   // Sync theme class on <html> and mirror in localStorage for flash-free startup
@@ -1367,10 +1373,14 @@ export function useTaskStore() {
   const selectList = useCallback(
     async (listId: string) => {
       if (!listsRef.current.some((l) => l.id === listId)) return;
+      const changed = activeListIdRef.current !== listId;
       activeListIdRef.current = listId;
       const nextSettings: AppSettings = { ...settings, activeListId: listId };
       setSettings(nextSettings);
       await saveSettings(nextSettings);
+      if (changed) {
+        trackEvent('list/switched');
+      }
       // Clear unread indicator when opening the list
       if (listsRef.current.some((l) => l.id === listId && l.hasUnreadUpdates)) {
         await applyListsUpdate((prev) =>
@@ -1478,6 +1488,16 @@ export function useTaskStore() {
             'success',
           );
         }
+        trackEvent('list/created/shared');
+        if (cleanedEmails.length > failedEmails.length) {
+          trackEvent('list/shared-invite');
+        }
+        if (resolvedSettings.autoArchiveCompletedSubtasks) {
+          trackEvent('list/behavior/subtask-archive-on');
+        }
+        if (resolvedSettings.reuseArchivedTasks) {
+          trackEvent('list/behavior/reuse-archived-on');
+        }
         return sharedList;
       }
 
@@ -1504,6 +1524,13 @@ export function useTaskStore() {
       await saveSettings(nextSettings);
       await applySyncMetaUpdate((prev) => ({ ...prev, localRevision: prev.localRevision + 1 }));
       pushToast(`Created list “${trimmedName}”.`, 'success');
+      trackEvent('list/created/personal');
+      if (resolvedSettings.autoArchiveCompletedSubtasks) {
+        trackEvent('list/behavior/subtask-archive-on');
+      }
+      if (resolvedSettings.reuseArchivedTasks) {
+        trackEvent('list/behavior/reuse-archived-on');
+      }
       return newList;
     },
     [applyListsUpdate, applySyncMetaUpdate, ensureDriveToken, pushToast, settings],
@@ -1571,6 +1598,7 @@ export function useTaskStore() {
       );
 
       pushToast(`Shared “${target.name}” with ${cleanedEmail}.`, 'success');
+      trackEvent('list/shared-invite');
     },
     [applyListsUpdate, ensureDriveToken, pushToast],
   );
@@ -1702,6 +1730,7 @@ export function useTaskStore() {
           : `Joined “${joinedList.name}” (view-only).`,
         'success',
       );
+      trackEvent('list/joined-shared');
     } catch (err) {
       pushToast(
         err instanceof Error ? err.message : 'Could not join shared list.',
@@ -1735,6 +1764,7 @@ export function useTaskStore() {
         pushToast('Only the list owner can change list behavior settings.', 'warning');
         return;
       }
+      const prevBehavior = { ...DEFAULT_LIST_SETTINGS, ...target.settings };
       const now = Date.now();
       await applyListsUpdate((prev) =>
         prev.map((l) =>
@@ -1749,6 +1779,12 @@ export function useTaskStore() {
         ),
       );
       await applySyncMetaUpdate((prev) => ({ ...prev, localRevision: prev.localRevision + 1 }));
+      if (!prevBehavior.autoArchiveCompletedSubtasks && nextBehavior.autoArchiveCompletedSubtasks) {
+        trackEvent('list/behavior/subtask-archive-on');
+      }
+      if (!prevBehavior.reuseArchivedTasks && nextBehavior.reuseArchivedTasks) {
+        trackEvent('list/behavior/reuse-archived-on');
+      }
     },
     [applyListsUpdate, applySyncMetaUpdate, pushToast],
   );
@@ -2152,15 +2188,6 @@ export function useTaskStore() {
             'success',
           );
         }
-
-        trackEvent({
-          name: 'drive_sync_completed',
-          props: {
-            direction: primaryDirection,
-            conflict_resolved: totalConflictsResolved > 0,
-            cycles_broken: totalCyclesBroken,
-          },
-        });
       } catch (err) {
         const networkErr = isNetworkError(err);
         const message = networkErr
@@ -2192,6 +2219,7 @@ export function useTaskStore() {
   );
 
   const runDriveSync = useCallback(async () => {
+    trackEvent('sync/manual');
     await performDriveSync({ silent: false, allowAuthPrompt: true, skipUploadIfUnchanged: false });
   }, [performDriveSync]);
 
@@ -2215,6 +2243,7 @@ export function useTaskStore() {
       setAccessToken(nextSession);
       await saveDriveSession(nextSession);
       setNowMs(Date.now());
+      trackEvent('sync/connected');
       await performDriveSync({
         silent: false,
         allowAuthPrompt: false,
@@ -2253,6 +2282,7 @@ export function useTaskStore() {
       setAccessToken(nextSession);
       await saveDriveSession(nextSession);
       setNowMs(Date.now());
+      trackEvent('sync/connected');
       await performDriveSync({
         silent: false,
         allowAuthPrompt: false,
@@ -2283,6 +2313,7 @@ export function useTaskStore() {
       })),
     );
     await applySyncMetaUpdate(() => ({ ...DEFAULT_SYNC_META }));
+    trackEvent('sync/disconnected');
     pushToast('Disconnected Google Drive. Local tasks remain intact.', 'info');
   }, [accessToken, applyListsUpdate, applySyncMetaUpdate, pushToast]);
 
@@ -2430,6 +2461,7 @@ export function useTaskStore() {
         (t) => (t.listId ?? DEFAULT_LIST_ID) === currentListId && t.deletedAt === null,
       ),
     };
+    trackEvent('backup/exported');
     return JSON.stringify(snapshot, null, 2);
   }, []);
 
@@ -2447,6 +2479,7 @@ export function useTaskStore() {
       applyTasksUpdate(() => nextAll);
       await enqueueTaskWrite(() => replaceAllTasks(nextAll));
       await bumpLocalRevision(targetListId);
+      trackEvent('backup/imported');
 
       const liveCount = stamped.filter((t) => !t.deletedAt).length;
       const notices: string[] = [];
